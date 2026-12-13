@@ -3,6 +3,10 @@ name: Android release
 on:
   push:
     branches: [main]
+    # A commit that only edits this file does not rebuild the package. Run the workflow by hand for that.
+    paths:
+      - "app/**"
+      - "core/**"
   workflow_dispatch:
 
 permissions:
