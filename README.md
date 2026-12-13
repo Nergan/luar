@@ -1,40 +1,64 @@
 # Luar
 
-Luar — мессенджер на одноразовых блокнотах. Два телефона встречаются вживую: один показывает код, другой его читает, и у обоих остаётся один и тот же запас байтов, Luarzinho. Записка или фотография тратит эти байты ровно один раз. Перед отправкой приложение показывает, сколько уйдёт.
+[English](README.md) · [Русский](README.ru.md)
 
-Почта — это Cloudflare Worker. Он хранит только запечатанный конверт и стирает его, когда второй телефон забирает записку. Сервер не видит текст и не знает, кто его написал.
+Luar is a messenger that spends a one-time pad. Two phones meet in person: one shows a code, the other reads it, and both keep the same stock of bytes, called Luarzinho. A note or a photo spends those bytes once. Before a send, the app shows how much will go.
 
-## Как встретиться
+The mailbox is a Cloudflare Worker at <https://luar.makarka7923.workers.dev>. It keeps a sealed envelope and deletes the envelope when the other phone picks the note up. The text stays on the phones.
 
-Один человек выбирает размер и показывает неподвижный код. Второй наводит камеру, видит размер и может отказаться. Если соглашается, его экран начинает быстро менять код, а первый телефон этот код читает. Когда у читающего появляется галочка, показывающий нажимает Finish. Оба уже держат одни и те же байты.
+## Meeting
 
-Дальше можно писать записки, ставить реакции и стикеры и отправлять фотографии. Фотография сжимается и перед отправкой ещё раз называет цену. Последний целый блок каждой стороны остаётся для текста, поэтому картинка его не забирает.
+One person chooses the size and shows a still code. The other points a camera at it, sees the size, and can refuse. If they agree, that phone starts changing the code quickly, and the first phone reads it. When the reader shows a check, the shower taps Finish. Both phones already hold the same bytes.
 
-Если запас кончается, встреча повторяется для того же чата: новые блоки дописываются в конец.
+After that they can write notes, add reactions and stickers, and send photos. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
 
-## Обновление
+When the stock runs out, the same meeting is repeated for that chat. New blocks are written on the end.
 
-Приложение смотрит публичные релизы `Nergan/luar` и, если там лежит более новый apk, предлагает скачать его и открыть установщик Android. Подпись одна и та же, поэтому система ставит обновление поверх уже установленной копии.
+## On the phone
 
-## Сборка
+The screens are in English. The package is an apk for ARM phones on Android 7 or newer. Download it from the [releases](https://github.com/Nergan/luar/releases). The app watches those releases and, when a newer apk is there, offers to download it and open the Android installer. The signing key stays the same, so the system installs the update over the copy you already have.
 
-Ядро — Rust, экран — Flutter, почта — Worker в каталоге `worker`. Телефонный пакет собирает GitHub Actions и кладёт подписанный apk в релиз. Локально ядро проверяется так:
+A PIN only locks this phone. It does not bring the chats back, and there is no backup phrase. The notification "Luar is active" turns off from the shade with Turn off, or from the switch in Settings. While that switch is off, background mailbox checks stay off.
+
+## Workflows
+
+A push of `main` on GitHub starts:
+
+- `Tests` runs the Rust core tests, the mailbox tests and typecheck, then `flutter test` and `flutter analyze`.
+- `Android release` builds a signed apk when `app/` or `core/` changed, and attaches it to the release named from the version in `app/pubspec.yaml`. A commit that only edits that workflow file does not rebuild the package. Start the workflow by hand for that.
+- `Deploy mailbox` runs when `worker/` changes. The repository secret `CLOUDFLARE_EDIT_TOKEN` is passed as `CLOUDFLARE_API_TOKEN`. The Worker secrets `MONGO_USER`, `MONGO_PASS`, and `MONGO_HOST` live in Wrangler, outside git.
+- `Sync to GitLab` mirrors the repository to <https://gitlab.com/naragan/luar> with `GITLAB_TOKEN`.
+- `Sync to Codeberg` mirrors it to <https://codeberg.org/nargan/luar> with `CODEBERG_TOKEN`.
+- `Sync to Tangled` mirrors it to <https://tangled.org/nargan.tngl.sh/luar> with `TANGLED_APP_PASSWORD` and `TANGLED_SSH_KEY`.
+
+`Sync to Gitea` is switched off.
+
+The signing key is the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+
+## Local checks
+
+The core is Rust, the screen is Flutter 3.50.3, and the mailbox is the Worker in `worker/`. The mailbox address is written in `core/src/server.txt` and is compiled into the library.
 
 ```
 cargo test --manifest-path core/Cargo.toml
 ```
 
-Клиент без телефона:
+```
+cd worker
+npm ci
+npm test
+npm run check
+```
 
 ```
 cd app
 flutter test
 ```
 
-Адрес почты записан в `core/src/server.txt` и попадает в библиотеку при сборке. Секреты MongoDB и ключ подписи в репозиторий не входят.
+## Later
 
-Те же проверки на каждом пуше в `main` запускает workflow `test.yml`: тесты ядра, тесты и проверка типов почты, `flutter test` и `flutter analyze`.
+The vault from the specification comes after this version. The pad is mixed from the camera frame, the motion sensor, and the phone's random generator. History lives in an encrypted state file. The screen talks to its own library, `libluar_core.so`.
 
-## Чего здесь нет
+## License
 
-Хранилище «сейф» из спецификации оставлено на потом. Микрофон не используется: байты мешаются из движения телефона, кадра камеры и генератора случайных чисел. История лежит в зашифрованном файле состояния, а не в SQLCipher. Связь с ядром идёт через свою библиотеку `libluar_core.so`, без flutter_rust_bridge.
+[Mozilla Public License 2.0](LICENSE).
