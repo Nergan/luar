@@ -71,7 +71,9 @@ jobs:
           echo "name=${version}" >> "${GITHUB_OUTPUT}"
 
       - name: Make the Gradle wrapper executable
-        run: chmod +x app/android/gradlew
+        run: |
+          sed -i 's/\r$//' app/android/gradlew
+          chmod +x app/android/gradlew
 
       - name: Build the APK
         working-directory: app
