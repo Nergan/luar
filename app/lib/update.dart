@@ -1,0 +1,68 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'format.dart';
+
+class ReleaseUpdate {
+  const ReleaseUpdate({required this.version, required this.url, required this.name});
+  final String version;
+  final String url;
+  final String name;
+}
+
+const _install = MethodChannel('net.nargan.luar/install');
+
+Future<ReleaseUpdate?> lookForUpdate() async {
+  final info = await PackageInfo.fromPlatform();
+  final response = await http.get(
+    Uri.parse('https://api.github.com/repos/Nergan/luar/releases/latest'),
+    headers: const {'User-Agent': 'luar', 'Accept': 'application/vnd.github+json'},
+  );
+  if (response.statusCode != 200) return null;
+  final body = jsonDecode(response.body);
+  if (body is! Map) return null;
+  final tag = body['tag_name'] as String? ?? '';
+  if (!newerVersion(info.version, tag)) return null;
+  final assets = body['assets'];
+  if (assets is! List) return null;
+  for (final asset in assets) {
+    if (asset is! Map) continue;
+    final name = asset['name'] as String? ?? '';
+    final url = asset['browser_download_url'] as String? ?? '';
+    if (name.endsWith('.apk') && url.isNotEmpty) {
+      return ReleaseUpdate(version: tag, url: url, name: name);
+    }
+  }
+  return null;
+}
+
+Future<void> downloadAndInstall(ReleaseUpdate update, void Function(double) onProgress) async {
+  final dir = await getTemporaryDirectory();
+  final file = File('${dir.path}/${update.name}');
+  final client = http.Client();
+  try {
+    final request = http.Request('GET', Uri.parse(update.url));
+    request.headers['User-Agent'] = 'luar';
+    final response = await client.send(request);
+    if (response.statusCode != 200) {
+      throw StateError('GitHub did not hand over the new Luar package.');
+    }
+    final sink = file.openWrite();
+    var got = 0;
+    final total = response.contentLength ?? 0;
+    await for (final chunk in response.stream) {
+      sink.add(chunk);
+      got += chunk.length;
+      if (total > 0) onProgress(got / total);
+    }
+    await sink.close();
+  } finally {
+    client.close();
+  }
+  await _install.invokeMethod<void>('install', {'path': file.path});
+}

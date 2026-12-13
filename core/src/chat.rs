@@ -1,0 +1,994 @@
+//! One conversation and the bytes it is allowed to spend.
+//!
+//! Even blocks belong to the original shower, odd blocks to the receiver.
+//! A send reads a contiguous stretch, seals it, then advances the cursor and
+//! only afterwards is the envelope allowed onto the network. A dirty flag
+//! left by a crash skips the rest of the open block so those bytes cannot
+//! be used twice.
+
+use crate::disk;
+use crate::proto::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroize;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct BlockState {
+    owner: u8,
+    send_at: u32,
+    erased: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Hist {
+    id: String,
+    dir: u8,
+    kind: u8,
+    text: String,
+    media: String,
+    at: u64,
+    cost: u32,
+    sent_after: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Outgoing {
+    id: String,
+    kind: u8,
+    text: String,
+    media: String,
+    wire: Vec<u8>,
+    on_server: bool,
+    seq: u64,
+    cost: u32,
+    sent_after: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct State {
+    dirty: bool,
+    role: u8,
+    conv: String,
+    name: String,
+    shower_box: String,
+    shower_read: String,
+    shower_write: String,
+    peer_box: String,
+    peer_read: String,
+    peer_write: String,
+    sent_bytes: u64,
+    got_peer: u64,
+    peer_saw: u64,
+    last_seq: u64,
+    registered: bool,
+    blocks: Vec<BlockState>,
+    history: Vec<Hist>,
+    outbox: Vec<Outgoing>,
+    seen: Vec<String>,
+    garbage: u32,
+    warning: String,
+    spent_days: Vec<(u32, u32)>,
+    read_upto: usize,
+    asked_gift: bool,
+    gift_nudge: bool,
+    bs: u32,
+}
+
+pub struct Chat {
+    dir: PathBuf,
+    key: [u8; 32],
+    pad: Vec<u8>,
+    state: State,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub wire: Vec<u8>,
+    pub cost: u32,
+    pub ranges: Vec<Range>,
+}
+
+pub struct Pair {
+    pub role_shower_pad: Vec<u8>,
+    pub conv: [u8; 16],
+    pub shower_box: [u8; 16],
+    pub shower_read: [u8; 32],
+    pub shower_write: [u8; 32],
+    pub peer_box: [u8; 16],
+    pub peer_read: [u8; 32],
+    pub peer_write: [u8; 32],
+}
+
+impl Pair {
+    pub fn generate(pad: Vec<u8>) -> Result<Self, String> {
+        Ok(Self {
+            role_shower_pad: pad,
+            conv: random_array()?,
+            shower_box: random_array()?,
+            shower_read: random_array()?,
+            shower_write: random_array()?,
+            peer_box: random_array()?,
+            peer_read: random_array()?,
+            peer_write: random_array()?,
+        })
+    }
+}
+
+fn mark_erased(iv: &mut Vec<(u32, u32)>, start: u32, len: u32) {
+    iv.push((start, start + len));
+    iv.sort_unstable();
+    let mut merged = Vec::new();
+    for (start, end) in iv.drain(..) {
+        if let Some((_, last_end)) = merged.last_mut() {
+            if start <= *last_end {
+                *last_end = (*last_end).max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    *iv = merged;
+}
+
+fn overlaps(iv: &[(u32, u32)], start: u32, len: u32) -> bool {
+    let end = start + len;
+    iv.iter().any(|&(s, e)| start < e && s < end)
+}
+
+fn hex_id(bytes: &[u8]) -> String {
+    hex::encode(bytes)
+}
+
+impl Chat {
+    pub fn create(dir: &Path, key: &[u8; 32], role: u8, pair: &Pair) -> Result<Self, String> {
+        Self::create_sized(dir, key, role, pair, BLOCK)
+    }
+
+    pub fn create_sized(dir: &Path, key: &[u8; 32], role: u8, pair: &Pair, bs: u32) -> Result<Self, String> {
+        if bs == 0 || pair.role_shower_pad.len() % bs as usize != 0 || pair.role_shower_pad.is_empty() {
+            return Err("Luarzinho length must be a whole number of blocks.".into());
+        }
+        if role > 1 {
+            return Err("Unknown role.".into());
+        }
+        let blocks = pair.role_shower_pad.len() / bs as usize;
+        if blocks < 2 || blocks % 2 != 0 {
+            return Err("Both people need at least one block.".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+        disk::write_atomic(&dir.join("pad.bin"), &pair.role_shower_pad)?;
+        let state = State {
+            dirty: false,
+            role,
+            conv: hex_id(&pair.conv),
+            name: "In person".into(),
+            shower_box: hex_id(&pair.shower_box),
+            shower_read: hex_id(&pair.shower_read),
+            shower_write: hex_id(&pair.shower_write),
+            peer_box: hex_id(&pair.peer_box),
+            peer_read: hex_id(&pair.peer_read),
+            peer_write: hex_id(&pair.peer_write),
+            sent_bytes: 0,
+            got_peer: 0,
+            peer_saw: 0,
+            last_seq: 0,
+            registered: false,
+            blocks: (0..blocks)
+                .map(|i| BlockState { owner: (i % 2) as u8, send_at: 0, erased: Vec::new() })
+                .collect(),
+            history: Vec::new(),
+            outbox: Vec::new(),
+            seen: Vec::new(),
+            garbage: 0,
+            warning: String::new(),
+            spent_days: Vec::new(),
+            read_upto: 0,
+            asked_gift: false,
+            gift_nudge: false,
+            bs,
+        };
+        let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
+        chat.save_state()?;
+        Ok(chat)
+    }
+
+    pub fn peek(dir: &Path, key: &[u8; 32]) -> Result<serde_json::Value, String> {
+        let packed = disk::read_file(&dir.join("state.bin"))?;
+        let plain = disk::open_sealed(key, &packed)?;
+        let state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
+        let last = state.history.last();
+        let preview = match last {
+            Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
+            Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
+            Some(item) if item.kind == KIND_SERVICE => String::new(),
+            Some(item) => item.text.clone(),
+            None => String::new(),
+        };
+        let mine: u64 = {
+            let reserve = state.blocks.iter().enumerate().rev().find(|(_, block)| block.owner == state.role).map(|(i, _)| i);
+            state.blocks.iter().enumerate().filter(|(i, block)| block.owner == state.role && Some(*i) != reserve).map(|(_, block)| (state.bs - block.send_at.min(state.bs)) as u64).sum::<u64>()
+                + reserve.map(|i| (state.bs - state.blocks[i].send_at.min(state.bs)) as u64).unwrap_or(0)
+        };
+        Ok(json!({
+            "conv": state.conv,
+            "name": state.name,
+            "preview": preview,
+            "left": mine,
+            "unread": state.history.len().saturating_sub(state.read_upto),
+            "warning": state.warning,
+            "at": last.map(|item| item.at).unwrap_or(0),
+        }))
+    }
+
+    pub fn open(dir: &Path, key: &[u8; 32]) -> Result<Self, String> {
+        let packed = disk::read_file(&dir.join("state.bin"))?;
+        let plain = disk::open_sealed(key, &packed)?;
+        let state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
+        let pad = disk::read_file(&dir.join("pad.bin"))?;
+        let mut chat = Chat { dir: dir.to_path_buf(), key: *key, pad, state };
+        if chat.pad.len() != chat.state.blocks.len() * chat.bs() as usize {
+            return Err("The Luarzinho file does not match its blocks.".into());
+        }
+        if chat.state.dirty {
+            let spans = chat.burn_active_tail();
+            chat.state.dirty = false;
+            chat.state.warning = "Luar closed while a note was being sealed. The rest of that block was skipped so it cannot be used twice.".into();
+            chat.save_state()?;
+            disk::punch_zeros(&chat.dir.join("pad.bin"), &spans)?;
+        }
+        Ok(chat)
+    }
+
+    fn bs(&self) -> u32 {
+        self.state.bs
+    }
+
+    fn save_state(&self) -> Result<(), String> {
+        let plain = serde_json::to_vec(&self.state).map_err(|err| err.to_string())?;
+        let sealed = disk::seal(&self.key, &plain)?;
+        disk::write_atomic(&self.dir.join("state.bin"), &sealed)
+    }
+
+    pub fn conv(&self) -> &str {
+        &self.state.conv
+    }
+
+    pub fn role(&self) -> u8 {
+        self.state.role
+    }
+
+    pub fn warning(&self) -> &str {
+        &self.state.warning
+    }
+
+    pub fn set_name(&mut self, name: &str) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 40 {
+            return Err("Use a name of 1 to 40 characters. It stays on this phone.".into());
+        }
+        self.state.name = trimmed.to_string();
+        self.save_state()
+    }
+
+    pub fn mark_read(&mut self) -> Result<(), String> {
+        self.state.read_upto = self.state.history.len();
+        self.save_state()
+    }
+
+    fn reserve_index(&self, owner: u8) -> Option<usize> {
+        self.state.blocks.iter().enumerate().rev().find(|(_, block)| block.owner == owner).map(|(i, _)| i)
+    }
+
+    fn active_index(&self) -> Option<usize> {
+        let bs = self.bs();
+        self.state
+            .blocks
+            .iter()
+            .enumerate()
+            .find(|(_, block)| block.owner == self.state.role && block.send_at < bs)
+            .map(|(i, _)| i)
+    }
+
+    fn remaining_of(&self, owner: u8, media: bool) -> u64 {
+        let reserve = self.reserve_index(owner);
+        let bs = self.bs();
+        self.state
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(i, block)| block.owner == owner && !(media && Some(*i) == reserve))
+            .map(|(_, block)| (bs - block.send_at.min(bs)) as u64)
+            .sum()
+    }
+
+    pub fn preview(&self, kind: u8, body_len: usize) -> serde_json::Value {
+        if kind_limit(kind) == 0 || body_len > kind_limit(kind) {
+            return json!({"ok": false, "error": "This note is too large for one send."});
+        }
+        let cost = cost_of(body_len);
+        let mine = self.remaining_of(self.state.role, false);
+        let media_left = self.remaining_of(self.state.role, true);
+        let pool = if allows_reserve(kind) { mine } else { media_left };
+        let ok = pool >= cost as u64;
+        let percent = if mine == 0 { 100 } else { ((cost as u64) * 100 / mine).max(if cost > 0 { 1 } else { 0 }) };
+        json!({
+            "ok": ok,
+            "cost": cost,
+            "percent": percent,
+            "left": mine,
+            "media_left": media_left,
+            "error": if ok { "" } else if kind == KIND_IMAGE {
+                "Not enough Luarzinho for this photo. Send a smaller one, or meet again and add more."
+            } else {
+                "Not enough Luarzinho for this note. Meet again and add more."
+            }
+        })
+    }
+
+    fn allocate(&self, need: u32, allow_reserve: bool) -> Result<Vec<Range>, String> {
+        let bs = self.bs();
+        let reserve = self.reserve_index(self.state.role);
+        let mut left = need;
+        let mut cursor: Vec<u32> = self.state.blocks.iter().map(|block| block.send_at).collect();
+        let mut out = Vec::new();
+        for (i, block) in self.state.blocks.iter().enumerate() {
+            if block.owner != self.state.role || (!allow_reserve && Some(i) == reserve) || cursor[i] >= bs {
+                continue;
+            }
+            let take = (bs - cursor[i]).min(left);
+            if take == 0 {
+                continue;
+            }
+            out.push(Range { block: i as u32, start: cursor[i], len: take });
+            cursor[i] += take;
+            left -= take;
+            if left == 0 {
+                return Ok(out);
+            }
+        }
+        Err(if allow_reserve {
+            "Not enough Luarzinho for this note. Meet again and add more.".into()
+        } else {
+            "Not enough Luarzinho outside the text reserve. Send a smaller photo, or meet again.".into()
+        })
+    }
+
+    fn read_ranges(&self, ranges: &[Range]) -> Result<Vec<u8>, String> {
+        let bs = self.bs() as usize;
+        let mut out = Vec::new();
+        for range in ranges {
+            let end = range.start as usize + range.len as usize;
+            if end > bs {
+                return Err("A note pointed past the end of a block.".into());
+            }
+            let offset = range.block as usize * bs + range.start as usize;
+            let last = offset + range.len as usize;
+            if last > self.pad.len() {
+                return Err("A note pointed past the Luarzinho file.".into());
+            }
+            out.extend_from_slice(&self.pad[offset..last]);
+        }
+        Ok(out)
+    }
+
+    fn commit_and_zero(&mut self, ranges: &[Range]) -> Vec<(u64, usize)> {
+        let bs = self.bs() as usize;
+        let mut spans = Vec::new();
+        for range in ranges {
+            let block = &mut self.state.blocks[range.block as usize];
+            block.send_at = range.start + range.len;
+            self.state.sent_bytes += range.len as u64;
+            let offset = range.block as usize * bs + range.start as usize;
+            self.pad[offset..offset + range.len as usize].fill(0);
+            spans.push((offset as u64, range.len as usize));
+        }
+        spans
+    }
+
+    /// Skip the unused tail of the open block. Returns file spans to overwrite.
+    fn burn_active_tail(&mut self) -> Vec<(u64, usize)> {
+        let Some(index) = self.active_index() else {
+            return Vec::new();
+        };
+        let bs = self.bs();
+        let start = self.state.blocks[index].send_at;
+        if start >= bs {
+            return Vec::new();
+        }
+        let len = bs - start;
+        let range = Range { block: index as u32, start, len };
+        self.commit_and_zero(&[range])
+    }
+
+    fn remember_spend(&mut self, cost: u32) {
+        let day = today();
+        if let Some((found, total)) = self.state.spent_days.iter_mut().find(|(d, _)| *d == day) {
+            let _ = found;
+            *total += cost;
+        } else {
+            self.state.spent_days.push((day, cost));
+        }
+        if self.state.spent_days.len() > 14 {
+            let drain = self.state.spent_days.len() - 14;
+            self.state.spent_days.drain(0..drain);
+        }
+    }
+
+    pub fn send(&mut self, kind: u8, body: &[u8]) -> Result<Sent, String> {
+        if kind_limit(kind) == 0 || body.len() > kind_limit(kind) {
+            return Err("This note is too large for one send.".into());
+        }
+        if kind != KIND_IMAGE && std::str::from_utf8(body).is_err() {
+            return Err("Text notes have to be UTF-8.".into());
+        }
+        let plain_len = padded_plain_len(body.len());
+        let need = 32 + plain_len as u32;
+        let ranges = self.allocate(need, allows_reserve(kind))?;
+        let material = self.read_ranges(&ranges)?;
+        let id: [u8; 16] = random_array()?;
+        let plain = encode_plain(&id, kind, self.state.got_peer, body);
+        let wire = seal(&material, &ranges, &plain)?;
+        let cost = need;
+
+        self.state.dirty = true;
+        self.save_state()?;
+
+        let spans = self.commit_and_zero(&ranges);
+        let sent_after = self.state.sent_bytes;
+        let id_hex = hex_id(&id);
+        let (text, media) = if kind == KIND_IMAGE {
+            let media = id_hex.clone();
+            disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, body)?)?;
+            (String::new(), media)
+        } else {
+            (String::from_utf8(body.to_vec()).unwrap_or_default(), String::new())
+        };
+        self.state.outbox.push(Outgoing {
+            id: id_hex.clone(),
+            kind,
+            text: text.clone(),
+            media: media.clone(),
+            wire: wire.clone(),
+            on_server: false,
+            seq: 0,
+            cost,
+            sent_after,
+        });
+        self.state.history.push(Hist {
+            id: id_hex,
+            dir: 0,
+            kind,
+            text,
+            media,
+            at: now_secs(),
+            cost,
+            sent_after,
+        });
+        self.remember_spend(cost);
+        self.state.dirty = false;
+        self.save_state()?;
+        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+
+        if kind != KIND_SERVICE {
+            let _ = self.maybe_nudge();
+        }
+        Ok(Sent { wire, cost, ranges })
+    }
+
+    fn maybe_nudge(&mut self) -> Result<(), String> {
+        if self.state.asked_gift {
+            return Ok(());
+        }
+        let mine = self.remaining_of(self.state.role, false);
+        let peer = self.remaining_of(1 - self.state.role, false);
+        if mine < self.bs() as u64 * 2 && peer > mine.saturating_mul(2) && mine > cost_of(9) as u64 {
+            self.state.asked_gift = true;
+            self.send(KIND_SERVICE, b"need-gift")?;
+        }
+        Ok(())
+    }
+
+    pub fn gift_block(&mut self) -> Result<Sent, String> {
+        let reserve = self.reserve_index(self.state.role);
+        let spare = self.state.blocks.iter().enumerate().find(|(i, block)| {
+            block.owner == self.state.role && block.send_at == 0 && block.erased.is_empty() && Some(*i) != reserve
+        });
+        let Some((index, _)) = spare else {
+            return Err("There is no untouched block to give. The last block stays reserved for text.".into());
+        };
+        self.state.dirty = true;
+        self.save_state()?;
+        self.state.blocks[index].owner = 1 - self.state.role;
+        self.state.dirty = false;
+        self.state.gift_nudge = false;
+        self.save_state()?;
+        self.send(KIND_SERVICE, format!("gift:{index}").as_bytes())
+    }
+
+    pub fn accept(&mut self, wire: &[u8]) -> Result<&'static str, String> {
+        let digest = hex_id(blake3::hash(wire).as_bytes());
+        if self.state.seen.iter().any(|item| item == &digest) {
+            return Ok("dup");
+        }
+        let header_ranges = peek_ranges(wire)?;
+        if header_ranges.iter().any(|range| self.range_overlaps(range)) {
+            self.state.garbage = self.state.garbage.saturating_add(1);
+            self.push_seen(digest);
+            if self.state.garbage >= 3 {
+                self.state.warning = "Some envelopes were discarded because those bytes were already used. The chat stays open.".into();
+            }
+            self.save_state()?;
+            return Ok("garbage");
+        }
+        let opened = match open_wire(|ranges| self.read_ranges(ranges), wire) {
+            Ok(opened) => opened,
+            Err(err) => {
+                if err.contains("tag") {
+                    self.state.garbage = self.state.garbage.saturating_add(1);
+                    if self.state.garbage >= 3 {
+                        self.state.warning = "Some envelopes failed their one-time tag and were ignored.".into();
+                    }
+                    self.push_seen(digest);
+                    self.save_state()?;
+                    return Ok("bad-tag");
+                }
+                return Err(err);
+            }
+        };
+        if opened.ack_got > self.state.sent_bytes {
+            self.rollback(opened.ack_got)?;
+        }
+        self.state.peer_saw = self.state.peer_saw.max(opened.ack_got);
+        let spans = self.erase_ranges(&opened.ranges);
+        self.state.got_peer += opened.ranges.iter().map(|range| range.len as u64).sum::<u64>();
+        let id_hex = hex_id(&opened.id);
+        let (text, media) = if opened.kind == KIND_IMAGE {
+            disk::write_atomic(
+                &self.dir.join("media").join(format!("{id_hex}.bin")),
+                &disk::seal(&self.key, &opened.body)?,
+            )?;
+            (String::new(), id_hex.clone())
+        } else {
+            let text = String::from_utf8(opened.body.clone()).unwrap_or_default();
+            if text.starts_with("gift:") {
+                self.apply_gift(text.trim_start_matches("gift:"));
+            }
+            if text == "need-gift" {
+                self.state.gift_nudge = true;
+            }
+            (text, String::new())
+        };
+        self.state.history.push(Hist {
+            id: id_hex,
+            dir: 1,
+            kind: opened.kind,
+            text,
+            media,
+            at: now_secs(),
+            cost: opened.ranges.iter().map(|range| range.len).sum(),
+            sent_after: 0,
+        });
+        self.push_seen(digest);
+        self.save_state()?;
+        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+        Ok("ok")
+    }
+
+    fn push_seen(&mut self, digest: String) {
+        self.state.seen.push(digest);
+        if self.state.seen.len() > 64 {
+            let extra = self.state.seen.len() - 64;
+            self.state.seen.drain(0..extra);
+        }
+    }
+
+    fn range_overlaps(&self, range: &Range) -> bool {
+        let Some(block) = self.state.blocks.get(range.block as usize) else {
+            return true;
+        };
+        overlaps(&block.erased, range.start, range.len)
+    }
+
+    fn erase_ranges(&mut self, ranges: &[Range]) -> Vec<(u64, usize)> {
+        let bs = self.bs() as usize;
+        let mut spans = Vec::new();
+        for range in ranges {
+            let block = &mut self.state.blocks[range.block as usize];
+            mark_erased(&mut block.erased, range.start, range.len);
+            let offset = range.block as usize * bs + range.start as usize;
+            self.pad[offset..offset + range.len as usize].fill(0);
+            spans.push((offset as u64, range.len as usize));
+        }
+        spans
+    }
+
+    fn apply_gift(&mut self, list: &str) {
+        for part in list.split(',') {
+            let Ok(index) = part.trim().parse::<usize>() else { continue };
+            let Some(block) = self.state.blocks.get_mut(index) else { continue };
+            if block.owner != self.state.role && block.send_at == 0 && block.erased.is_empty() {
+                block.owner = self.state.role;
+            }
+        }
+        self.state.gift_nudge = false;
+    }
+
+    fn rollback(&mut self, ack_got: u64) -> Result<(), String> {
+        let extra = ack_got - self.state.sent_bytes;
+        let mut left = extra;
+        let mut spans = Vec::new();
+        while left > 0 {
+            let Some(index) = self.active_index() else { break };
+            let room = (self.bs() - self.state.blocks[index].send_at) as u64;
+            let take = room.min(left);
+            let start = self.state.blocks[index].send_at;
+            let range = Range { block: index as u32, start, len: take as u32 };
+            spans.extend(self.commit_and_zero(&[range]));
+            left -= take;
+        }
+        self.state.warning = "This phone was behind the other one, so the overlapping Luarzinho was skipped. Unsent notes were sealed again.".into();
+        let pending: Vec<Outgoing> = self.state.outbox.drain(..).filter(|item| !item.on_server).collect();
+        self.save_state()?;
+        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+        for item in pending {
+            let body = if item.kind == KIND_IMAGE {
+                let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", item.media)))?;
+                disk::open_sealed(&self.key, &packed)?
+            } else {
+                item.text.into_bytes()
+            };
+            if self.send(item.kind, &body).is_err() {
+                self.state.warning = "This phone was behind, and there is not enough Luarzinho left to seal the unsent notes again.".into();
+                self.save_state()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn append_pad(&mut self, extra: &[u8]) -> Result<(), String> {
+        let bs = self.bs() as usize;
+        if extra.is_empty() || extra.len() % bs != 0 || (extra.len() / bs) % 2 != 0 {
+            return Err("Added Luarzinho must come in pairs of blocks.".into());
+        }
+        let old_blocks = self.state.blocks.len();
+        self.pad.extend_from_slice(extra);
+        for i in 0..(extra.len() / bs) {
+            self.state.blocks.push(BlockState { owner: ((old_blocks + i) % 2) as u8, send_at: 0, erased: Vec::new() });
+        }
+        self.state.asked_gift = false;
+        let mut file = std::fs::OpenOptions::new().append(true).open(self.dir.join("pad.bin")).map_err(|err| err.to_string())?;
+        use std::io::Write;
+        file.write_all(extra).map_err(|err| err.to_string())?;
+        file.sync_all().map_err(|err| err.to_string())?;
+        self.save_state()
+    }
+
+    pub fn take_outbox(&self) -> Vec<(String, Vec<u8>, bool, u64)> {
+        self.state
+            .outbox
+            .iter()
+            .filter(|item| !item.wire.is_empty())
+            .map(|item| (item.id.clone(), item.wire.clone(), item.on_server, item.seq))
+            .collect()
+    }
+
+    pub fn mark_on_server(&mut self, id: &str, seq: u64) -> Result<(), String> {
+        if let Some(item) = self.state.outbox.iter_mut().find(|item| item.id == id) {
+            item.on_server = true;
+            item.seq = seq;
+            item.wire.clear();
+        }
+        self.save_state()
+    }
+
+    pub fn inbox_token(&self) -> Result<([u8; 16], [u8; 32]), String> {
+        self.box_and_token(true)
+    }
+
+    pub fn outbox_token(&self) -> Result<([u8; 16], [u8; 32]), String> {
+        self.box_and_token(false)
+    }
+
+    fn box_and_token(&self, inbox: bool) -> Result<([u8; 16], [u8; 32]), String> {
+        let (box_hex, token_hex) = if self.state.role == 0 {
+            if inbox { (&self.state.shower_box, &self.state.shower_read) } else { (&self.state.peer_box, &self.state.peer_write) }
+        } else if inbox {
+            (&self.state.peer_box, &self.state.peer_read)
+        } else {
+            (&self.state.shower_box, &self.state.shower_write)
+        };
+        Ok((decode_16(box_hex)?, decode_32(token_hex)?))
+    }
+
+    pub fn both_mailboxes(&self) -> Result<Vec<([u8; 16], [u8; 32], [u8; 32])>, String> {
+        Ok(vec![
+            (decode_16(&self.state.shower_box)?, decode_32(&self.state.shower_read)?, decode_32(&self.state.shower_write)?),
+            (decode_16(&self.state.peer_box)?, decode_32(&self.state.peer_read)?, decode_32(&self.state.peer_write)?),
+        ])
+    }
+
+    pub fn set_registered(&mut self) -> Result<(), String> {
+        self.state.registered = true;
+        self.save_state()
+    }
+
+    pub fn registered(&self) -> bool {
+        self.state.registered
+    }
+
+    pub fn last_seq(&self) -> u64 {
+        self.state.last_seq
+    }
+
+    pub fn set_last_seq(&mut self, seq: u64) -> Result<(), String> {
+        if seq > self.state.last_seq {
+            self.state.last_seq = seq;
+            self.save_state()?;
+        }
+        Ok(())
+    }
+
+    pub fn export_media(&self, id: &str, dest: &Path) -> Result<(), String> {
+        if !self.state.history.iter().any(|item| item.media == id) {
+            return Err("That photo is not in this chat.".into());
+        }
+        let packed = disk::read_file(&self.dir.join("media").join(format!("{id}.bin")))?;
+        let jpeg = disk::open_sealed(&self.key, &packed)?;
+        disk::write_atomic(dest, &jpeg)
+    }
+
+    pub fn balance_json(&self) -> serde_json::Value {
+        let mine = self.remaining_of(self.state.role, false);
+        let media = self.remaining_of(self.state.role, true);
+        let unit = cost_of(40) as u64;
+        let notes = if unit == 0 { 0 } else { mine / unit };
+        let recent: u64 = self.state.spent_days.iter().map(|(_, n)| *n as u64).sum();
+        let days = self.state.spent_days.len().max(1) as u64;
+        let pace = if self.state.spent_days.len() >= 2 && recent > 0 {
+            Some(mine / (recent / days) / 7)
+        } else {
+            None
+        };
+        json!({
+            "left": mine,
+            "media_left": media,
+            "notes": notes,
+            "weeks": pace,
+            "warning": self.state.warning,
+            "garbage": self.state.garbage,
+            "gift_nudge": self.state.gift_nudge,
+            "name": self.state.name,
+            "conv": self.state.conv,
+            "role": if self.state.role == 0 { "shower" } else { "receiver" },
+            "unread": self.state.history.len().saturating_sub(self.state.read_upto),
+        })
+    }
+
+    pub fn summary_json(&self) -> serde_json::Value {
+        let last = self.state.history.last();
+        let preview = match last {
+            Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
+            Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
+            Some(item) if item.kind == KIND_SERVICE => String::new(),
+            Some(item) => item.text.clone(),
+            None => String::new(),
+        };
+        let mut value = self.balance_json();
+        value["preview"] = json!(preview);
+        value["at"] = json!(last.map(|item| item.at).unwrap_or(0));
+        value
+    }
+
+    pub fn messages_json(&self, limit: usize) -> serde_json::Value {
+        let limit = limit.clamp(1, 50);
+        let start = self.state.history.len().saturating_sub(limit);
+        let rows: Vec<_> = self.state.history[start..].iter().map(|item| self.row(item)).collect();
+        json!({"messages": rows, "total": self.state.history.len()})
+    }
+
+    fn row(&self, item: &Hist) -> serde_json::Value {
+        let status = if item.dir == 1 {
+            "in"
+        } else if self.state.outbox.iter().any(|out| out.id == item.id && !out.on_server) {
+            "pending"
+        } else if self.state.peer_saw >= item.sent_after && item.sent_after > 0 {
+            "read"
+        } else {
+            "sent"
+        };
+        json!({
+            "id": item.id,
+            "dir": if item.dir == 0 { "out" } else { "in" },
+            "kind": kind_name(item.kind),
+            "text": item.text,
+            "media": item.media,
+            "at": item.at,
+            "cost": item.cost,
+            "status": status,
+        })
+    }
+
+    pub fn used_offsets(&self) -> HashSet<(u32, u32)> {
+        let mut used = HashSet::new();
+        for (i, block) in self.state.blocks.iter().enumerate() {
+            if block.owner == self.state.role {
+                for offset in 0..block.send_at {
+                    used.insert((i as u32, offset));
+                }
+            }
+            for (start, end) in &block.erased {
+                for offset in *start..*end {
+                    used.insert((i as u32, offset));
+                }
+            }
+        }
+        used
+    }
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.pad.zeroize();
+    }
+}
+
+fn kind_name(kind: u8) -> &'static str {
+    match kind {
+        KIND_TEXT => "text",
+        KIND_REACTION => "reaction",
+        KIND_STICKER => "sticker",
+        KIND_IMAGE => "image",
+        KIND_SERVICE => "service",
+        _ => "unknown",
+    }
+}
+
+fn peek_ranges(wire: &[u8]) -> Result<Vec<Range>, String> {
+    if wire.len() < 2 {
+        return Err("The envelope is too short.".into());
+    }
+    let header_len = u16::from_le_bytes(wire[..2].try_into().unwrap()) as usize;
+    if wire.len() < 2 + header_len {
+        return Err("The envelope is cut off.".into());
+    }
+    decode_header(&wire[2..2 + header_len])
+}
+
+fn decode_16(hex_text: &str) -> Result<[u8; 16], String> {
+    let bytes = hex::decode(hex_text).map_err(|_| "A stored id is damaged.".to_string())?;
+    let mut out = [0u8; 16];
+    if bytes.len() != 16 {
+        return Err("A stored id is damaged.".into());
+    }
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn decode_32(hex_text: &str) -> Result<[u8; 32], String> {
+    let bytes = hex::decode(hex_text).map_err(|_| "A stored token is damaged.".to_string())?;
+    let mut out = [0u8; 32];
+    if bytes.len() != 32 {
+        return Err("A stored token is damaged.".into());
+    }
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn scratch() -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("luar-chat-{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn pair_chats(root: &Path, bytes: usize) -> (Chat, Chat) {
+        let pad = mix_pad(bytes, b"sensor").unwrap();
+        let pair = Pair::generate(pad).unwrap();
+        let a = Chat::create(&root.join("a"), &[4u8; 32], 0, &pair).unwrap();
+        let b = Chat::create(&root.join("b"), &[5u8; 32], 1, &pair).unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn bytes_are_not_spent_twice_and_a_bad_tag_erases_nothing() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 1024 * 1024);
+        let mut used = HashSet::new();
+        for n in 0..30 {
+            let sent = a.send(KIND_TEXT, format!("hello {n}").as_bytes()).unwrap();
+            for range in &sent.ranges {
+                for offset in range.start..range.start + range.len {
+                    assert!(used.insert((range.block, offset)), "reused block {} offset {}", range.block, offset);
+                }
+            }
+            assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+            assert_eq!(b.accept(&sent.wire).unwrap(), "dup");
+        }
+        let sent = a.send(KIND_TEXT, b"tail").unwrap();
+        let mut bad = sent.wire.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        let before = b.used_offsets().len();
+        assert_eq!(b.accept(&bad).unwrap(), "bad-tag");
+        assert_eq!(b.used_offsets().len(), before);
+        let image = vec![7u8; 90_000];
+        let photo = a.send(KIND_IMAGE, &image).unwrap();
+        assert!(photo.cost >= 80_000);
+        assert_eq!(b.accept(&photo.wire).unwrap(), "ok");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dirty_flag_skips_the_rest_of_the_block() {
+        let root = scratch();
+        let pad = mix_pad(256 * 1024, b"sensor").unwrap();
+        let pair = Pair::generate(pad).unwrap();
+        let mut chat = Chat::create(&root.join("a"), &[4u8; 32], 0, &pair).unwrap();
+        chat.send(KIND_TEXT, b"before crash").unwrap();
+        let block = chat.active_index().unwrap();
+        let at = chat.state.blocks[block].send_at;
+        chat.state.dirty = true;
+        chat.save_state().unwrap();
+        drop(chat);
+        let chat = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
+        assert!(chat.state.blocks[block].send_at == chat.bs() || chat.active_index() != Some(block));
+        assert!(chat.state.blocks[block].send_at > at);
+        assert!(chat.warning().contains("skipped"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ten_thousand_dirty_recoveries_do_not_reuse_a_byte() {
+        let root = scratch();
+        let bs = 32u32;
+        let blocks = 20_000usize;
+        let pad = vec![9u8; bs as usize * blocks];
+        let pair = Pair::generate(pad).unwrap();
+        let mut chat = Chat::create_sized(&root.join("a"), &[4u8; 32], 0, &pair, bs).unwrap();
+        let mut used = HashSet::new();
+        for _ in 0..10_000 {
+            chat.state.dirty = true;
+            let spans = chat.burn_active_tail();
+            assert!(!spans.is_empty());
+            for (offset, len) in spans {
+                let start = offset as u32;
+                for byte in 0..len as u32 {
+                    let absolute = start + byte;
+                    let block = absolute / bs;
+                    let at = absolute % bs;
+                    assert!(used.insert((block, at)));
+                }
+            }
+        }
+        assert_eq!(used.len(), 10_000 * bs as usize);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_moves_the_cursor_past_the_peer_ack() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let first = a.send(KIND_TEXT, b"one").unwrap();
+        assert_eq!(b.accept(&first.wire).unwrap(), "ok");
+        let sent_bytes = a.state.sent_bytes;
+        a.state.sent_bytes = 0;
+        a.state.blocks.iter_mut().for_each(|block| {
+            if block.owner == 0 {
+                block.send_at = 0;
+            }
+        });
+        let reply = b.send(KIND_TEXT, b"two").unwrap();
+        assert_eq!(a.accept(&reply.wire).unwrap(), "ok");
+        assert!(a.state.sent_bytes >= sent_bytes);
+        assert!(a.warning().contains("behind"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

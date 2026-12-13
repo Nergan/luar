@@ -1,0 +1,125 @@
+import { fromHex, proofOk, tokenHash } from "./pow.ts";
+import { clientIp, MAX_WIRE, type Store } from "./store.ts";
+
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+
+export async function handle(request: Request, store: Store, powBits: number): Promise<Response> {
+  const url = new URL(request.url);
+  const parts = url.pathname.split("/").filter(Boolean);
+  try {
+    if (request.method === "GET" && (parts.length === 0 || (parts[0] === "v1" && parts[1] === "health"))) {
+      return json({ ok: true, service: "luar" }, 200);
+    }
+    if (parts[0] !== "v1" || parts[1] !== "mailboxes") return json({ error: "not_found" }, 404);
+
+    if (request.method === "POST" && parts.length === 2) {
+      return create(request, store, powBits);
+    }
+    const id = parts[2] ?? "";
+    if (!/^[0-9a-f]{32}$/.test(id)) return json({ error: "not_found" }, 404);
+
+    if (request.method === "PUT" && parts[3] === "envelopes" && parts.length === 4) {
+      return put(request, store, id);
+    }
+    if (request.method === "GET" && parts[3] === "envelopes" && parts.length === 4) {
+      return list(request, store, id, url);
+    }
+    if (request.method === "POST" && parts[3] === "envelopes" && parts[5] === "ack" && parts.length === 6) {
+      return ack(request, store, id, Number(parts[4]));
+    }
+    return json({ error: "not_found" }, 404);
+  } finally {
+    /* The caller closes the store. */
+  }
+}
+
+async function create(request: Request, store: Store, powBits: number): Promise<Response> {
+  if (!(await store.allow(`create:${clientIp(request)}`, 20, 60 * 60 * 1000))) {
+    return json({ error: "rate" }, 429);
+  }
+  const body = await readJson(request);
+  if (!body) return json({ error: "size" }, 400);
+  const id = fromHex(String(body.mailbox_id ?? ""));
+  const readHash = fromHex(String(body.read_hash ?? ""));
+  const writeHash = fromHex(String(body.write_hash ?? ""));
+  const nonce = BigInt(String(body.nonce ?? "0"));
+  if (!id || id.length !== 16 || !readHash || readHash.length !== 32 || !writeHash || writeHash.length !== 32) {
+    return json({ error: "pow" }, 400);
+  }
+  if (!proofOk(id, nonce, powBits)) return json({ error: "pow" }, 400);
+  const result = await store.createMailbox({ id: toHex(id), readHash, writeHash });
+  if (result === "conflict") return json({ error: "conflict" }, 409);
+  return json({ ok: true }, result === "created" ? 201 : 200);
+}
+
+async function put(request: Request, store: Store, id: string): Promise<Response> {
+  if (!(await store.allow(`put:${id}`, 40, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const body = await readJson(request);
+  if (!body || typeof body.wire !== "string") return json({ error: "size" }, 400);
+  const wire = Buffer.from(body.wire, "base64");
+  if (wire.length === 0 || wire.length > MAX_WIRE) return json({ error: "size" }, 413);
+  const sizeClass = Number(body.size_class);
+  const seq = await store.put(id, token, new Uint8Array(wire), sizeClass);
+  if (seq === "auth") return json({ error: "auth" }, 401);
+  if (seq === "quota") return json({ error: "quota" }, 413);
+  if (seq === "size") return json({ error: "size" }, 400);
+  return json({ ok: true, seq }, 200);
+}
+
+async function list(request: Request, store: Store, id: string, url: URL): Promise<Response> {
+  if (!(await store.allow(`get:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const after = Number(url.searchParams.get("after") ?? "0");
+  const rows = await store.list(id, token, Number.isFinite(after) ? after : 0);
+  if (rows === "auth") return json({ error: "auth" }, 401);
+  return json({
+    envelopes: rows.map((row) => ({
+      seq: row.seq,
+      size_class: row.sizeClass,
+      wire: Buffer.from(row.wire).toString("base64"),
+    })),
+  }, 200);
+}
+
+async function ack(request: Request, store: Store, id: string, seq: number): Promise<Response> {
+  const token = bearer(request);
+  if (!token || !Number.isInteger(seq)) return json({ error: "auth" }, 401);
+  const result = await store.ack(id, token, seq);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  if (result === "missing") return json({ ok: true }, 200);
+  return json({ ok: true }, 200);
+}
+
+function bearer(request: Request): Uint8Array | null {
+  const header = request.headers.get("Authorization") ?? "";
+  const match = /^Bearer ([0-9a-fA-F]+)$/.exec(header);
+  if (!match) return null;
+  const token = fromHex(match[1] ?? "");
+  if (!token || token.length !== 32) return null;
+  const hashed = tokenHash(token);
+  if (hashed.length !== 32) return null;
+  return token;
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > 6_000_000) return null;
+  try {
+    const body = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    return body as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function json(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function toHex(bytes: Uint8Array): string {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}

@@ -1,0 +1,59 @@
+String bytesLabel(int bytes) {
+  if (bytes < 1024) return "$bytes B";
+  if (bytes < 1024 * 1024) return _amount(bytes / 1024, "KB");
+  return _amount(bytes / (1024 * 1024), "MB");
+}
+
+String _amount(double value, String unit) {
+  final rounded = value >= 10 ? value.roundToDouble() : (value * 10).roundToDouble() / 10;
+  final whole = rounded == rounded.roundToDouble();
+  final text = whole ? rounded.toInt().toString() : rounded.toStringAsFixed(1);
+  return "$text $unit";
+}
+
+String paceLabel(Map<String, dynamic> balance) {
+  final left = (balance["left"] as num?)?.toInt() ?? 0;
+  final notes = (balance["notes"] as num?)?.toInt() ?? 0;
+  final weeks = balance["weeks"];
+  final base = "${bytesLabel(left)} left · about $notes short notes";
+  if (weeks is num && weeks > 0 && weeks < 520) {
+    return "$base · at your pace ≈ ${weeks.round()} weeks";
+  }
+  return base;
+}
+
+String meetingTime(int seconds) {
+  if (seconds < 90) return "about a minute";
+  final minutes = (seconds / 60).round();
+  if (minutes < 60) return "about $minutes minutes";
+  final hours = minutes / 60;
+  return "about ${hours.toStringAsFixed(hours >= 10 ? 0 : 1)} hours";
+}
+
+int? snapSize(String text) {
+  final value = double.tryParse(text.trim());
+  if (value == null) return null;
+  final pair = 128 * 1024;
+  final snapped = (value * 1024 * 1024) ~/ pair * pair;
+  if (snapped < pair || snapped > 25 * 1024 * 1024) return null;
+  return snapped;
+}
+
+bool newerVersion(String current, String remote) {
+  List<int> parts(String raw) {
+    final clean = raw.trim().replaceFirst(RegExp(r'^v'), '');
+    final main = clean.split('+').first.split('-').first;
+    return main.split('.').map((part) => int.tryParse(part) ?? 0).toList();
+  }
+
+  final left = parts(current);
+  final right = parts(remote);
+  final length = left.length > right.length ? left.length : right.length;
+  for (var i = 0; i < length; i++) {
+    final a = i < left.length ? left[i] : 0;
+    final b = i < right.length ? right[i] : 0;
+    if (b > a) return true;
+    if (b < a) return false;
+  }
+  return false;
+}

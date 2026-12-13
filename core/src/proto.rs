@@ -1,0 +1,316 @@
+//! Sizes, buckets, and the one-time Poly1305 wire format.
+//!
+//! A send spends bytes from one owner's blocks only. The cost is a pure
+//! function of the body length, so the preview and the seal cannot disagree.
+
+use poly1305::universal_hash::KeyInit;
+use poly1305::{Key, Poly1305};
+use zeroize::Zeroize;
+
+pub const BLOCK: u32 = 64 * 1024;
+pub const VERSION: u8 = 1;
+pub const POW_BITS: u32 = 16;
+pub const MTU: u16 = 512;
+pub const QR_VERSION: i16 = 20;
+pub const SECRETS_LEN: usize = 256;
+
+pub const KIND_TEXT: u8 = 1;
+pub const KIND_REACTION: u8 = 2;
+pub const KIND_STICKER: u8 = 3;
+pub const KIND_IMAGE: u8 = 4;
+pub const KIND_SERVICE: u8 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub block: u32,
+    pub start: u32,
+    pub len: u32,
+}
+
+pub fn bucket(len: usize) -> usize {
+    let mut size = 32usize;
+    while size < len {
+        size = size.saturating_mul(2);
+        if size > 8 * 1024 * 1024 {
+            return len.max(32);
+        }
+    }
+    size
+}
+
+/// Plaintext overhead: id, kind, ack cursor, and an explicit body length.
+/// Padding zeros are not part of the body, so a photo may end in zero bytes.
+pub const PLAIN_HEAD: usize = 16 + 1 + 8 + 4;
+
+pub fn padded_plain_len(body_len: usize) -> usize {
+    bucket(PLAIN_HEAD + body_len)
+}
+
+pub fn cost_of(body_len: usize) -> u32 {
+    (32 + padded_plain_len(body_len)) as u32
+}
+
+pub fn kind_limit(kind: u8) -> usize {
+    match kind {
+        KIND_TEXT => 4_000,
+        KIND_REACTION | KIND_STICKER => 32,
+        KIND_IMAGE => 1_500_000,
+        KIND_SERVICE => 200,
+        _ => 0,
+    }
+}
+
+pub fn allows_reserve(kind: u8) -> bool {
+    kind != KIND_IMAGE
+}
+
+pub fn encode_plain(id: &[u8; 16], kind: u8, ack_got: u64, body: &[u8]) -> Vec<u8> {
+    let padded = padded_plain_len(body.len());
+    let mut out = Vec::with_capacity(padded);
+    out.extend_from_slice(id);
+    out.push(kind);
+    out.extend_from_slice(&ack_got.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    out.resize(padded, 0);
+    out
+}
+
+pub fn decode_plain(plain: &[u8]) -> Result<([u8; 16], u8, u64, Vec<u8>), String> {
+    if plain.len() < PLAIN_HEAD {
+        return Err("The note is shorter than its header.".into());
+    }
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&plain[..16]);
+    let kind = plain[16];
+    if kind_limit(kind) == 0 {
+        return Err("Unknown note type.".into());
+    }
+    let mut ack_bytes = [0u8; 8];
+    ack_bytes.copy_from_slice(&plain[17..25]);
+    let ack_got = u64::from_le_bytes(ack_bytes);
+    let body_len = u32::from_le_bytes(plain[25..29].try_into().unwrap()) as usize;
+    if PLAIN_HEAD + body_len > plain.len() || body_len > kind_limit(kind) {
+        return Err("The note body does not fit.".into());
+    }
+    Ok((id, kind, ack_got, plain[PLAIN_HEAD..PLAIN_HEAD + body_len].to_vec()))
+}
+
+pub fn encode_header(ranges: &[Range]) -> Result<Vec<u8>, String> {
+    if ranges.is_empty() || ranges.len() > 255 {
+        return Err("A note must name the bytes it spends.".into());
+    }
+    let mut header = Vec::with_capacity(2 + ranges.len() * 12);
+    header.push(VERSION);
+    header.push(ranges.len() as u8);
+    for range in ranges {
+        header.extend_from_slice(&range.block.to_le_bytes());
+        header.extend_from_slice(&range.start.to_le_bytes());
+        header.extend_from_slice(&range.len.to_le_bytes());
+    }
+    Ok(header)
+}
+
+pub fn decode_header(header: &[u8]) -> Result<Vec<Range>, String> {
+    if header.len() < 2 || header[0] != VERSION {
+        return Err("This note uses a Luar version this app does not read.".into());
+    }
+    let count = header[1] as usize;
+    if header.len() != 2 + count * 12 || count == 0 {
+        return Err("The note header is the wrong length.".into());
+    }
+    let mut ranges = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = 2 + i * 12;
+        let block = u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+        let start = u32::from_le_bytes(header[at + 4..at + 8].try_into().unwrap());
+        let len = u32::from_le_bytes(header[at + 8..at + 12].try_into().unwrap());
+        if len == 0 {
+            return Err("A note named an empty stretch of Luarzinho.".into());
+        }
+        ranges.push(Range { block, start, len });
+    }
+    Ok(ranges)
+}
+
+fn poly_tag(key_bytes: &[u8], message: &[u8]) -> [u8; 16] {
+    let mut key_copy = [0u8; 32];
+    key_copy.copy_from_slice(&key_bytes[..32]);
+    let tag = Poly1305::new(Key::from_slice(&key_copy)).compute_unpadded(message);
+    key_copy.zeroize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&tag);
+    out
+}
+
+fn tags_match(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+pub fn seal(material: &[u8], ranges: &[Range], plain: &[u8]) -> Result<Vec<u8>, String> {
+    if material.len() != 32 + plain.len() {
+        return Err("The Luarzinho stretch does not match the note.".into());
+    }
+    let header = encode_header(ranges)?;
+    let mut cipher = plain.to_vec();
+    for (cell, gamma) in cipher.iter_mut().zip(&material[32..]) {
+        *cell ^= gamma;
+    }
+    let mut mac_input = header.clone();
+    mac_input.extend_from_slice(&cipher);
+    let tag = poly_tag(&material[..32], &mac_input);
+    let mut wire = Vec::with_capacity(2 + header.len() + cipher.len() + 16);
+    wire.extend_from_slice(&(header.len() as u16).to_le_bytes());
+    wire.extend_from_slice(&header);
+    wire.extend_from_slice(&cipher);
+    wire.extend_from_slice(&tag);
+    Ok(wire)
+}
+
+pub struct Opened {
+    pub id: [u8; 16],
+    pub kind: u8,
+    pub ack_got: u64,
+    pub body: Vec<u8>,
+    pub ranges: Vec<Range>,
+}
+
+pub fn open_wire(material_of: impl Fn(&[Range]) -> Result<Vec<u8>, String>, wire: &[u8]) -> Result<Opened, String> {
+    if wire.len() < 2 + 16 {
+        return Err("The envelope is too short.".into());
+    }
+    let header_len = u16::from_le_bytes(wire[..2].try_into().unwrap()) as usize;
+    if wire.len() < 2 + header_len + 16 {
+        return Err("The envelope is cut off.".into());
+    }
+    let header = &wire[2..2 + header_len];
+    let tag = &wire[wire.len() - 16..];
+    let cipher = &wire[2 + header_len..wire.len() - 16];
+    let ranges = decode_header(header)?;
+    let material = material_of(&ranges)?;
+    if material.len() != 32 + cipher.len() {
+        return Err("The named Luarzinho does not cover this note.".into());
+    }
+    let mut mac_input = header.to_vec();
+    mac_input.extend_from_slice(cipher);
+    let expect = poly_tag(&material[..32], &mac_input);
+    if !tags_match(&expect, tag) {
+        return Err("The one-time tag does not match. Nothing was erased.".into());
+    }
+    let mut plain = cipher.to_vec();
+    for (cell, gamma) in plain.iter_mut().zip(&material[32..]) {
+        *cell ^= gamma;
+    }
+    let (id, kind, ack_got, body) = decode_plain(&plain)?;
+    Ok(Opened { id, kind, ack_got, body, ranges })
+}
+
+pub fn size_class(len: usize) -> u32 {
+    bucket(len.max(1)) as u32
+}
+
+pub fn leading_zero_bits(hash: &[u8]) -> u32 {
+    let mut bits = 0u32;
+    for &byte in hash {
+        if byte == 0 {
+            bits += 8;
+            continue;
+        }
+        bits += byte.leading_zeros();
+        break;
+    }
+    bits
+}
+
+pub fn pow_hash(mailbox: &[u8; 16], nonce: u64) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(mailbox);
+    hasher.update(&nonce.to_le_bytes());
+    hasher.finalize()
+}
+
+pub fn solve_pow(mailbox: &[u8; 16], bits: u32) -> Result<u64, String> {
+    for nonce in 0..8_000_000u64 {
+        if leading_zero_bits(pow_hash(mailbox, nonce).as_bytes()) >= bits {
+            return Ok(nonce);
+        }
+    }
+    Err("Proof of work did not finish. Try again.".into())
+}
+
+pub fn random(len: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; len];
+    getrandom::getrandom(&mut buf).map_err(|err| err.to_string())?;
+    Ok(buf)
+}
+
+pub fn random_array<const N: usize>() -> Result<[u8; N], String> {
+    let mut buf = [0u8; N];
+    getrandom::getrandom(&mut buf).map_err(|err| err.to_string())?;
+    Ok(buf)
+}
+
+pub fn mix_pad(len: usize, sensor: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pad = random(len)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"luar-sensor-v1");
+    hasher.update(sensor);
+    hasher.update(&(len as u64).to_le_bytes());
+    let mut stream = vec![0u8; len];
+    hasher.finalize_xof().fill(&mut stream);
+    for (cell, extra) in pad.iter_mut().zip(stream) {
+        *cell ^= extra;
+    }
+    Ok(pad)
+}
+
+pub fn estimate_secs(size: u64) -> u64 {
+    size / 8_000 + 8
+}
+
+pub fn now_secs() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub fn today() -> u32 {
+    (now_secs() / 86_400) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_reaction_costs_one_small_bucket() {
+        assert_eq!(cost_of(1), 64);
+        assert_eq!(cost_of(60), 160);
+    }
+
+    #[test]
+    fn tag_rejects_a_flipped_bit_without_needing_the_pad_twice() {
+        let id = [9u8; 16];
+        let plain = encode_plain(&id, KIND_TEXT, 0, b"hello");
+        let ranges = vec![Range { block: 0, start: 0, len: plain.len() as u32 + 32 }];
+        let material = random(32 + plain.len()).unwrap();
+        let mut wire = seal(&material, &ranges, &plain).unwrap();
+        let last = wire.len() - 1;
+        wire[last] ^= 0x01;
+        let opened = open_wire(|_| Ok(material.clone()), &wire);
+        assert!(opened.is_err());
+    }
+
+    #[test]
+    fn pow_nonce_verifies() {
+        let id = [0u8; 16];
+        let nonce = solve_pow(&id, 8).unwrap();
+        assert!(leading_zero_bits(pow_hash(&id, nonce).as_bytes()) >= 8);
+    }
+}
