@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../format.dart';
+import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
 
@@ -12,25 +15,67 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
   final _pin = TextEditingController();
   String version = '';
   String health = '';
+  String pinMessage = '';
   bool locked = false;
+  bool checking = true;
+  bool pinBusy = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => version = info.version);
     });
     widget.session.hasPin().then((value) {
       if (mounted) setState(() => locked = value);
     });
+    _loadMailbox();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _loadMailbox();
+  }
+
+  Future<void> _loadMailbox() async {
+    final paused = await mailboxPaused();
+    if (mounted) setState(() => checking = !paused);
+  }
+
+  Future<void> _savePin() async {
+    final problem = pinRejection(_pin.text);
+    if (problem != null) {
+      setState(() => pinMessage = problem);
+      return;
+    }
+    setState(() {
+      pinBusy = true;
+      pinMessage = '';
+    });
+    try {
+      await widget.session.setPin(_pin.text.trim());
+      _pin.clear();
+      if (mounted) {
+        setState(() {
+          locked = true;
+          pinMessage = 'PIN saved. It only locks this phone.';
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => pinMessage = 'The PIN could not be saved. Try again.');
+    } finally {
+      if (mounted) setState(() => pinBusy = false);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pin.dispose();
     super.dispose();
   }
@@ -46,17 +91,17 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 16),
           const Text('A PIN only locks this phone. It does not recover chats, and there is no backup phrase.'),
           const SizedBox(height: 12),
-          TextField(controller: _pin, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'PIN, 4 to 8 digits')),
+          TextField(
+            controller: _pin,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(8)],
+            decoration: const InputDecoration(labelText: 'PIN, 4 to 8 digits'),
+          ),
+          if (pinMessage.isNotEmpty) ...[const SizedBox(height: 8), Text(pinMessage)],
           const SizedBox(height: 12),
           FilledButton(
-            onPressed: () async {
-              final pin = _pin.text.trim();
-              if (pin.length < 4 || pin.length > 8) return;
-              await widget.session.setPin(pin);
-              _pin.clear();
-              if (mounted) setState(() => locked = true);
-            },
-            child: const Text('Save PIN'),
+            onPressed: pinBusy ? null : _savePin,
+            child: Text(pinBusy ? 'Saving…' : 'Save PIN'),
           ),
           if (locked) ...[
             const SizedBox(height: 8),
@@ -69,11 +114,26 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
           const SizedBox(height: 24),
-          OutlinedButton(
-            onPressed: () {
-              final reply = widget.session.command({'op': 'health'});
-              setState(() => health = reply['up'] == true ? 'The mailbox answered.' : 'The mailbox did not answer.');
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Check the mailbox in the background'),
+            subtitle: const Text('Turning this off removes the Luar is active notification.'),
+            value: checking,
+            onChanged: (value) async {
+              setState(() => checking = value);
+              await setMailboxPaused(!value);
+              await _loadMailbox();
             },
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: health == 'Checking the mailbox…'
+                ? null
+                : () async {
+                    setState(() => health = 'Checking the mailbox…');
+                    final up = await askMailbox(widget.session);
+                    if (mounted) setState(() => health = up ? 'The mailbox answered.' : 'The mailbox did not answer.');
+                  },
             child: const Text('Check mailbox'),
           ),
           if (health.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),

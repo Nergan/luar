@@ -1,3 +1,12 @@
+/// Empty when [raw] is a usable app PIN. The message is what Settings shows.
+String? pinRejection(String raw) {
+  final pin = raw.trim();
+  if (!RegExp(r"^\d{4,8}$").hasMatch(pin)) {
+    return "Enter 4 to 8 digits.";
+  }
+  return null;
+}
+
 String bytesLabel(int bytes) {
   if (bytes < 1024) return "$bytes B";
   if (bytes < 1024 * 1024) return _amount(bytes / 1024, "KB");

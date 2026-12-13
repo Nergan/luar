@@ -4,6 +4,7 @@ const ink = Color(0xFF1E1E1E);
 const lime = Color(0xFFDEFBAC);
 const paper = Color(0xFFFFFFFF);
 const black = Color(0xFF000000);
+const luarRadius = BorderRadius.all(Radius.circular(16));
 
 ThemeData luarTheme() {
   final base = ThemeData(
@@ -37,7 +38,7 @@ ThemeData luarTheme() {
         foregroundColor: ink,
         disabledBackgroundColor: ink,
         disabledForegroundColor: lime,
-        shape: const RoundedRectangleBorder(side: BorderSide(color: lime, width: 2)),
+        shape: const RoundedRectangleBorder(borderRadius: luarRadius, side: BorderSide(color: lime, width: 2)),
         textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
         minimumSize: const Size.fromHeight(52),
       ),
@@ -46,7 +47,7 @@ ThemeData luarTheme() {
       style: OutlinedButton.styleFrom(
         foregroundColor: lime,
         side: const BorderSide(color: lime, width: 2),
-        shape: const RoundedRectangleBorder(),
+        shape: const RoundedRectangleBorder(borderRadius: luarRadius, side: BorderSide(color: lime, width: 2)),
         minimumSize: const Size.fromHeight(52),
       ),
     ),
@@ -55,14 +56,25 @@ ThemeData luarTheme() {
       fillColor: ink,
       hintStyle: TextStyle(color: lime),
       labelStyle: TextStyle(color: lime),
-      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: BorderRadius.zero),
-      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: BorderRadius.zero),
-      border: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: BorderRadius.zero),
+      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: luarRadius),
+      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: luarRadius),
+      border: OutlineInputBorder(borderSide: BorderSide(color: lime, width: 2), borderRadius: luarRadius),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: lime,
+        shape: const RoundedRectangleBorder(borderRadius: luarRadius),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? ink : lime),
+      trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? lime : ink),
+      trackOutlineColor: const WidgetStatePropertyAll(lime),
     ),
     dialogTheme: const DialogThemeData(
       backgroundColor: ink,
       surfaceTintColor: ink,
-      shape: RoundedRectangleBorder(side: BorderSide(color: lime, width: 2)),
+      shape: RoundedRectangleBorder(borderRadius: luarRadius, side: BorderSide(color: lime, width: 2)),
     ),
   );
 }

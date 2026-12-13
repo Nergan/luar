@@ -312,7 +312,8 @@ class _Bubble extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 4),
           padding: const EdgeInsets.all(10),
           constraints: const BoxConstraints(maxWidth: 280),
-          decoration: BoxDecoration(color: background, border: Border.all(color: lime, width: 2)),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(color: background, border: Border.all(color: lime, width: 2), borderRadius: luarRadius),
           child: DefaultTextStyle(
             style: TextStyle(color: foreground, fontSize: 16),
             child: Column(
