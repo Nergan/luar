@@ -4,7 +4,8 @@
 //! A send reads a contiguous stretch, seals it, then advances the cursor and
 //! only afterwards is the envelope allowed onto the network. A dirty flag
 //! left by a crash skips the rest of the open block so those bytes cannot
-//! be used twice.
+//! be used twice. Opening the chat also punches bytes the state already
+//! counts as spent or erased, when the file still holds them.
 
 use crate::disk;
 use crate::proto::*;
@@ -137,6 +138,30 @@ fn overlaps(iv: &[(u32, u32)], start: u32, len: u32) -> bool {
     iv.iter().any(|&(s, e)| start < e && s < end)
 }
 
+/// Bytes this state has already committed: the spent prefix and erased ranges.
+fn committed_intervals(block: &BlockState, bs: u32) -> Vec<(u32, u32)> {
+    let mut iv = block.erased.clone();
+    if block.send_at > 0 {
+        iv.push((0, block.send_at.min(bs)));
+    }
+    iv.retain(|(start, end)| *start < *end && *start < bs);
+    for (_, end) in iv.iter_mut() {
+        *end = (*end).min(bs);
+    }
+    iv.sort_unstable();
+    let mut merged = Vec::new();
+    for (start, end) in iv {
+        if let Some((_, last_end)) = merged.last_mut() {
+            if start <= *last_end {
+                *last_end = (*last_end).max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
 fn hex_id(bytes: &[u8]) -> String {
     hex::encode(bytes)
 }
@@ -231,14 +256,52 @@ impl Chat {
         if chat.pad.len() != chat.state.blocks.len() * chat.bs() as usize {
             return Err("The Luarzinho file does not match its blocks.".into());
         }
+        let mut spans = Vec::new();
         if chat.state.dirty {
-            let spans = chat.burn_active_tail();
+            spans.extend(chat.burn_active_tail());
             chat.state.dirty = false;
             chat.state.warning = "Luar closed while a note was being sealed. The rest of that block was skipped so it cannot be used twice.".into();
             chat.save_state()?;
+        }
+        spans.extend(chat.nonzero_committed_spans());
+        if !spans.is_empty() {
             disk::punch_zeros(&chat.dir.join("pad.bin"), &spans)?;
+            for (offset, len) in &spans {
+                let start = *offset as usize;
+                let end = start + *len;
+                if end <= chat.pad.len() {
+                    chat.pad[start..end].fill(0);
+                }
+            }
         }
         Ok(chat)
+    }
+
+    /// One pass over bytes this state already spent or erased. The unused tail stays.
+    fn nonzero_committed_spans(&self) -> Vec<(u64, usize)> {
+        let bs = self.bs();
+        let width = bs as usize;
+        let mut spans = Vec::new();
+        for (index, block) in self.state.blocks.iter().enumerate() {
+            let base = index * width;
+            for (start, end) in committed_intervals(block, bs) {
+                let mut i = start as usize;
+                let stop = end as usize;
+                while i < stop {
+                    if self.pad.get(base + i).copied().unwrap_or(0) != 0 {
+                        let run = i;
+                        i += 1;
+                        while i < stop && self.pad.get(base + i).copied().unwrap_or(0) != 0 {
+                            i += 1;
+                        }
+                        spans.push(((base + run) as u64, i - run));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        spans
     }
 
     fn bs(&self) -> u32 {
@@ -942,6 +1005,40 @@ mod tests {
         assert!(chat.state.blocks[block].send_at == chat.bs() || chat.active_index() != Some(block));
         assert!(chat.state.blocks[block].send_at > at);
         assert!(chat.warning().contains("skipped"));
+        let pad = std::fs::read(root.join("a").join("pad.bin")).unwrap();
+        let width = chat.bs() as usize;
+        let base = block * width;
+        for i in at as usize..width {
+            assert_eq!(pad[base + i], 0, "burned tail byte {i} stayed in the file");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_punches_bytes_the_cursor_already_spent() {
+        let root = scratch();
+        let pad_bytes = mix_pad(256 * 1024, b"sensor").unwrap();
+        let pair = Pair::generate(pad_bytes).unwrap();
+        let mut chat = Chat::create(&root.join("a"), &[4u8; 32], 0, &pair).unwrap();
+        let sent = chat.send(KIND_TEXT, b"before the crash").unwrap();
+        let range = sent.ranges[0];
+        let width = chat.bs() as usize;
+        let kept = chat.state.blocks[range.block as usize].send_at;
+        assert!(kept < chat.bs());
+        let spent = range.block as usize * width + range.start as usize;
+        let unused = range.block as usize * width + kept as usize;
+        drop(chat);
+        let file = root.join("a").join("pad.bin");
+        let mut pad = std::fs::read(&file).unwrap();
+        assert_eq!(pad[spent], 0);
+        pad[spent] = 0x11;
+        pad[unused] = 0x5A;
+        std::fs::write(&file, &pad).unwrap();
+        let chat = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
+        let pad = std::fs::read(&file).unwrap();
+        assert_eq!(pad[spent], 0);
+        assert_eq!(pad[unused], 0x5A);
+        assert_eq!(chat.state.blocks[range.block as usize].send_at, kept);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -16,3 +16,9 @@ worker/.dev.vars
 *.iml
 .idea/
 .DS_Store
+
+# TLC / PlusCal. Specs (*.tla, *.cfg) stay tracked.
+spec/tlc/
+spec/*.old
+**/*.toolbox/
+*_TTrace_*.tla
