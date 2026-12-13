@@ -1,8 +1,10 @@
 //! One mailbox poll per call. The QR tick never reaches this module.
+//! One poll stamps presence, reads presence, takes one receipt page,
+//! uploads at most 20 notes from this chat, then reads at most 20 envelopes.
 //! Tokens stay here; the UI receives statuses and plaintext only.
 
 use crate::chat::Chat;
-use crate::proto::{self, size_class};
+use crate::proto::{self, now_secs, size_class, RELAY_SECS};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -15,15 +17,20 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str) -> Result<V
     }
     let mut sent = 0;
     let (out_box, out_token) = chat.outbox_token()?;
-    for (id, wire, on_server, _) in chat.take_outbox() {
-        if on_server || wire.is_empty() {
-            continue;
-        }
-        let seq = put_envelope(agent, server, &out_box, &out_token, &wire)?;
-        chat.mark_on_server(&id, seq)?;
+    let (in_box, in_token) = chat.inbox_token()?;
+    stamp_presence(agent, server, &out_box, &out_token)?;
+    let fresh = presence_fresh(agent, server, &in_box, &in_token)?;
+    let receipts = list_receipts(agent, server, &out_box, &out_token)?;
+    chat.settle_outbox(&receipts)?;
+    if !receipts.is_empty() {
+        forget_receipts(agent, server, &out_box, &out_token, &receipts)?;
+    }
+    let now = now_secs();
+    for (id, wire) in chat.due_uploads(now, fresh) {
+        let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
+        chat.mark_on_relay(&id, seq, until)?;
         sent += 1;
     }
-    let (in_box, in_token) = chat.inbox_token()?;
     let envelopes = get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())?;
     let mut got = 0;
     let mut last = chat.last_seq();
@@ -39,6 +46,7 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str) -> Result<V
         last = last.max(seq);
     }
     chat.set_last_seq(last)?;
+    chat.settle_outbox(&[])?;
     Ok(json!({"ok": true, "sent": sent, "got": got, "warning": chat.warning()}))
 }
 
@@ -70,7 +78,7 @@ fn create_mailbox(agent: &ureq::Agent, server: &str, id: &[u8; 16], read: &[u8; 
     }
 }
 
-fn put_envelope(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], wire: &[u8]) -> Result<u64, String> {
+fn put_envelope(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], wire: &[u8]) -> Result<(u64, u64), String> {
     let body = json!({
         "wire": base64_encode(wire),
         "size_class": size_class(wire.len()),
@@ -79,10 +87,66 @@ fn put_envelope(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[
     let response = agent
         .put(&url)
         .set("Authorization", &format!("Bearer {}", hex::encode(token)))
+        .set("X-Luar-Relay", "outbox")
         .send_json(body)
         .map_err(|err| http_err(err))?;
     let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
-    parsed.get("seq").and_then(|v| v.as_u64()).ok_or_else(|| "The mailbox did not accept the note.".to_string())
+    let seq = parsed.get("seq").and_then(|v| v.as_u64()).ok_or_else(|| "The mailbox did not accept the note.".to_string())?;
+    let fallback = now_secs().saturating_add(RELAY_SECS);
+    let until = parsed.get("expires_at").and_then(|v| v.as_u64()).map(|ms| ms / 1000).unwrap_or(fallback);
+    Ok((seq, until.max(now_secs())))
+}
+
+fn stamp_presence(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<(), String> {
+    let url = format!("{server}/v1/mailboxes/{}/presence", hex::encode(mailbox));
+    match agent.post(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).send_json(json!({})) {
+        Ok(response) => {
+            let _ = response.into_string().unwrap_or_default();
+            Ok(())
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(()),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+fn presence_fresh(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<bool, String> {
+    let url = format!("{server}/v1/mailboxes/{}/presence", hex::encode(mailbox));
+    match agent.get(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).call() {
+        Ok(response) => {
+            let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
+            Ok(parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false))
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+fn list_receipts(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<Vec<String>, String> {
+    let url = format!("{server}/v1/mailboxes/{}/receipts", hex::encode(mailbox));
+    match agent.get(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).call() {
+        Ok(response) => {
+            let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
+            Ok(parsed
+                .get("digests")
+                .and_then(|v| v.as_array())
+                .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default())
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(Vec::new()),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+fn forget_receipts(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], digests: &[String]) -> Result<(), String> {
+    let url = format!("{server}/v1/mailboxes/{}/receipts", hex::encode(mailbox));
+    match agent.post(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).send_json(json!({"digests": digests})) {
+        Ok(response) => {
+            let _ = response.into_string().unwrap_or_default();
+            Ok(())
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(()),
+        Err(err) => Err(http_err(err)),
+    }
 }
 
 fn get_envelopes(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], after: u64) -> Result<Vec<Value>, String> {

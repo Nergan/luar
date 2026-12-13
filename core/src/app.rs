@@ -162,6 +162,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             let ok = net::health(&inner.agent, &inner.server).unwrap_or(false);
             Ok(json!({"ok": true, "up": ok}))
         }
+        "server" => Ok(json!({"ok": true, "url": inner.server})),
         "set_server" => {
             let url = need_str(request, "url")?;
             if !url.starts_with("https://") {

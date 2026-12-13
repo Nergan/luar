@@ -4,7 +4,8 @@ import { hashesEqual, ipKey, tokenHash } from "./pow.ts";
 export const QUOTA = 50 * 1024 * 1024;
 export const MAX_WIRE = 4 * 1024 * 1024;
 const CHUNK = 400_000;
-const TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const RELAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const LEGACY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface EnvelopeRow {
   seq: number;
@@ -20,11 +21,22 @@ export interface MailboxInput {
 
 export interface Store {
   createMailbox(input: MailboxInput): Promise<"created" | "same" | "conflict">;
-  put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number): Promise<number | "auth" | "quota" | "size">;
+  put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number, ttlMs: number): Promise<number | "auth" | "quota" | "size">;
   list(mailbox: string, readToken: Uint8Array, after: number): Promise<EnvelopeRow[] | "auth">;
   ack(mailbox: string, readToken: Uint8Array, seq: number): Promise<"ok" | "auth" | "missing">;
+  stamp(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth">;
+  presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth">;
+  receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth">;
+  forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth">;
   allow(key: string, limit: number, windowMs: number): Promise<boolean>;
   close(): Promise<void>;
+}
+
+interface MemRow {
+  digest: string;
+  sizeClass: number;
+  wire: Uint8Array;
+  expiresAt: number;
 }
 
 interface MemBox {
@@ -32,13 +44,16 @@ interface MemBox {
   writeHash: Uint8Array;
   used: number;
   seq: number;
-  rows: Map<number, { digest: string; sizeClass: number; wire: Uint8Array }>;
+  seenAt: number;
+  rows: Map<number, MemRow>;
   byDigest: Map<string, number>;
+  receipts: Map<string, number>;
 }
 
 export class MemoryStore implements Store {
   private boxes = new Map<string, MemBox>();
   private limits = new Map<string, { count: number; reset: number }>();
+  now: () => number = () => Date.now();
 
   async createMailbox(input: MailboxInput): Promise<"created" | "same" | "conflict"> {
     const existing = this.boxes.get(input.id);
@@ -50,22 +65,39 @@ export class MemoryStore implements Store {
       writeHash: input.writeHash,
       used: 0,
       seq: 0,
+      seenAt: 0,
       rows: new Map(),
       byDigest: new Map(),
+      receipts: new Map(),
     });
     return "created";
   }
 
-  async put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number): Promise<number | "auth" | "quota" | "size"> {
+  private reap(box: MemBox): void {
+    const now = this.now();
+    for (const [seq, row] of box.rows) {
+      if (row.expiresAt > now) continue;
+      box.rows.delete(seq);
+      box.byDigest.delete(row.digest);
+      box.used = Math.max(0, box.used - row.sizeClass);
+    }
+    for (const [digest, expiresAt] of box.receipts) {
+      if (expiresAt <= now) box.receipts.delete(digest);
+    }
+  }
+
+  async put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number, ttlMs: number): Promise<number | "auth" | "quota" | "size"> {
     const box = this.boxes.get(mailbox);
     if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
     if (!validClass(sizeClass, wire.length)) return "size";
+    this.reap(box);
     const digest = digestOf(wire);
     const prior = box.byDigest.get(digest);
     if (prior !== undefined) return prior;
     if (box.used + sizeClass > QUOTA) return "quota";
     box.seq += 1;
-    box.rows.set(box.seq, { digest, sizeClass, wire });
+    const ttl = ttlMs === RELAY_TTL_MS ? RELAY_TTL_MS : LEGACY_TTL_MS;
+    box.rows.set(box.seq, { digest, sizeClass, wire, expiresAt: this.now() + ttl });
     box.byDigest.set(digest, box.seq);
     box.used += sizeClass;
     return box.seq;
@@ -74,6 +106,7 @@ export class MemoryStore implements Store {
   async list(mailbox: string, readToken: Uint8Array, after: number): Promise<EnvelopeRow[] | "auth"> {
     const box = this.boxes.get(mailbox);
     if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
+    this.reap(box);
     return [...box.rows.entries()]
       .filter(([seq]) => seq > after)
       .sort((a, b) => a[0] - b[0])
@@ -84,11 +117,41 @@ export class MemoryStore implements Store {
   async ack(mailbox: string, readToken: Uint8Array, seq: number): Promise<"ok" | "auth" | "missing"> {
     const box = this.boxes.get(mailbox);
     if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
+    this.reap(box);
     const row = box.rows.get(seq);
     if (!row) return "missing";
+    box.receipts.set(row.digest, this.now() + RELAY_TTL_MS);
     box.rows.delete(seq);
     box.byDigest.delete(row.digest);
     box.used = Math.max(0, box.used - row.sizeClass);
+    return "ok";
+  }
+
+  async stamp(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    box.seenAt = this.now();
+    return "ok";
+  }
+
+  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
+    const age = this.now() - box.seenAt;
+    return { fresh: box.seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS };
+  }
+
+  async receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    this.reap(box);
+    return [...box.receipts.entries()].sort((a, b) => a[1] - b[1]).slice(0, 20).map(([digest]) => digest);
+  }
+
+  async forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    for (const digest of digests.slice(0, 20)) box.receipts.delete(digest);
     return "ok";
   }
 
@@ -152,6 +215,14 @@ interface MailboxDoc {
   writeHash: Binary;
   used: number;
   createdAt?: Date;
+  seenAt?: Date;
+}
+
+interface ReceiptDoc {
+  mailboxId: string;
+  digest: string;
+  at: Date;
+  expiresAt: Date;
 }
 
 interface EnvelopeDoc {
@@ -175,6 +246,7 @@ interface ChunkDoc {
   seq: number;
   i: number;
   data: Binary;
+  expiresAt?: Date;
 }
 
 interface LimitDoc {
@@ -215,6 +287,9 @@ export class MongoStore implements Store {
         await database.collection("envelopes").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
         await database.collection("envelopes").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
         await database.collection("chunks").createIndex({ mailboxId: 1, seq: 1, i: 1 }, { unique: true });
+        await database.collection("chunks").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+        await database.collection("receipts").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
+        await database.collection("receipts").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
       })().catch((error) => {
         this.ready = null;
         throw error;
@@ -249,9 +324,22 @@ export class MongoStore implements Store {
     }
   }
 
-  async put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number): Promise<number | "auth" | "quota" | "size"> {
+  private async reap(mailbox: string): Promise<void> {
+    const db = await this.db();
+    const now = new Date();
+    await db.collection<EnvelopeDoc>("envelopes").deleteMany({ mailboxId: mailbox, expiresAt: { $lte: now } });
+    await db.collection<ReceiptDoc>("receipts").deleteMany({ mailboxId: mailbox, expiresAt: { $lte: now } });
+    const live = await db.collection<EnvelopeDoc>("envelopes").distinct("seq", { mailboxId: mailbox });
+    await db.collection<ChunkDoc>("chunks").deleteMany({ mailboxId: mailbox, seq: { $nin: live } });
+    const rows = await db.collection<EnvelopeDoc>("envelopes").find({ mailboxId: mailbox }).project({ sizeClass: 1 }).toArray();
+    const used = rows.reduce((sum, row) => sum + ((row.sizeClass as number) ?? 0), 0);
+    await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $set: { used } });
+  }
+
+  async put(mailbox: string, writeToken: Uint8Array, wire: Uint8Array, sizeClass: number, ttlMs: number): Promise<number | "auth" | "quota" | "size"> {
     if (!validClass(sizeClass, wire.length)) return "size";
     const db = await this.db();
+    await this.reap(mailbox);
     const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
     if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
     const digest = digestOf(wire);
@@ -265,7 +353,8 @@ export class MongoStore implements Store {
       { upsert: true, returnDocument: "after" },
     );
     const seq = (counter?.seq as number) ?? 1;
-    const expiresAt = new Date(Date.now() + TTL_MS);
+    const ttl = ttlMs === RELAY_TTL_MS ? RELAY_TTL_MS : LEGACY_TTL_MS;
+    const expiresAt = new Date(Date.now() + ttl);
     const chunkCount = wire.length > CHUNK ? Math.ceil(wire.length / CHUNK) : 0;
     try {
       await envelopes.insertOne({
@@ -291,6 +380,7 @@ export class MongoStore implements Store {
           seq,
           i,
           data: new Binary(wire.subarray(i * CHUNK, Math.min(wire.length, (i + 1) * CHUNK))),
+          expiresAt,
         });
       }
       await db.collection<ChunkDoc>("chunks").insertMany(chunks);
@@ -303,6 +393,7 @@ export class MongoStore implements Store {
     const db = await this.db();
     const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
     if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
+    await this.reap(mailbox);
     const rows = await db.collection<EnvelopeDoc>("envelopes").find({ mailboxId: mailbox, seq: { $gt: after } }).sort({ seq: 1 }).limit(20).toArray();
     const out: EnvelopeRow[] = [];
     for (const row of rows) {
@@ -329,11 +420,54 @@ export class MongoStore implements Store {
     const db = await this.db();
     const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
     if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
+    await this.reap(mailbox);
     const row = await db.collection<EnvelopeDoc>("envelopes").findOne({ mailboxId: mailbox, seq });
     if (!row) return "missing";
+    const expiresAt = new Date(Date.now() + RELAY_TTL_MS);
+    await db.collection<ReceiptDoc>("receipts").updateOne(
+      { mailboxId: mailbox, digest: row.digest },
+      { $set: { at: new Date(), expiresAt } },
+      { upsert: true },
+    );
     await db.collection<EnvelopeDoc>("envelopes").deleteOne({ mailboxId: mailbox, seq });
     await db.collection<ChunkDoc>("chunks").deleteMany({ mailboxId: mailbox, seq });
     await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $inc: { used: -row.sizeClass } });
+    return "ok";
+  }
+
+  async stamp(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $set: { seenAt: new Date() } });
+    return "ok";
+  }
+
+  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
+    const seenAt = box.seenAt?.getTime() ?? 0;
+    const age = Date.now() - seenAt;
+    return { fresh: seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS };
+  }
+
+  async receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    const rows = await db.collection<ReceiptDoc>("receipts").find({ mailboxId: mailbox, expiresAt: { $gt: new Date() } }).sort({ at: 1 }).limit(20).toArray();
+    return rows.map((row) => row.digest);
+  }
+
+  async forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    const ids = digests.filter((digest) => /^[0-9a-f]{64}$/.test(digest)).slice(0, 20);
+    if (ids.length > 0) {
+      await db.collection<ReceiptDoc>("receipts").deleteMany({ mailboxId: mailbox, digest: { $in: ids } });
+    }
     return "ok";
   }
 

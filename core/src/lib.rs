@@ -4,7 +4,9 @@
 //! - screen tick: one fountain symbol of the current 64 KiB segment, then one QR matrix
 //! - camera tick: one grayscale frame, at most one QR, at most one symbol
 //! - send: one note, bytes taken from the sender's own blocks only
-//! - poll: envelopes newer than the last sequence number
+//! - poll: one presence stamp, one presence read, one receipt page,
+//!   at most 20 uploads from this chat's outbox, then at most 20
+//!   envelopes newer than the saved cursor
 //!
 //! The pad is not scanned to draw a frame, and a frame does not touch the network.
 

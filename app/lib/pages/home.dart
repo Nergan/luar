@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../format.dart';
+import '../online_dot.dart';
+import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update.dart';
@@ -23,12 +27,34 @@ class _HomePageState extends State<HomePage> {
   double progress = 0;
   bool installing = false;
   String error = '';
+  bool online = false;
+  Timer? _link;
+  bool _probing = false;
 
   @override
   void initState() {
     super.initState();
     _reload();
     _updates();
+    _probe();
+    _link = Timer.periodic(const Duration(seconds: 2), (_) => _probe());
+  }
+
+  @override
+  void dispose() {
+    _link?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _probe() async {
+    if (_probing) return;
+    _probing = true;
+    try {
+      final up = await workerUp(widget.session);
+      if (mounted) setState(() => online = up);
+    } finally {
+      _probing = false;
+    }
   }
 
   Future<void> _reload() async {
@@ -68,7 +94,14 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Luar'),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Luar'),
+            const SizedBox(width: 8),
+            OnlineDot(online: online),
+          ],
+        ),
         actions: [
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),

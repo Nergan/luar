@@ -45,6 +45,12 @@ struct Outgoing {
     seq: u64,
     cost: u32,
     sent_after: u64,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    relay_until: u64,
+    #[serde(default)]
+    delivered: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -518,6 +524,9 @@ impl Chat {
             seq: 0,
             cost,
             sent_after,
+            digest: hex_id(blake3::hash(&wire).as_bytes()),
+            relay_until: 0,
+            delivered: false,
         });
         self.state.history.push(Hist {
             id: id_hex,
@@ -728,22 +737,59 @@ impl Chat {
         self.save_state()
     }
 
-    pub fn take_outbox(&self) -> Vec<(String, Vec<u8>, bool, u64)> {
+    /// Notes this poll may upload. First sends go out immediately. A copy whose
+    /// relay day has ended is uploaded again only when the other phone is here.
+    /// At most 20, the same cap as one inbox page. The pad is not scanned.
+    pub fn due_uploads(&self, now: u64, peer_fresh: bool) -> Vec<(String, Vec<u8>)> {
         self.state
             .outbox
             .iter()
-            .filter(|item| !item.wire.is_empty())
-            .map(|item| (item.id.clone(), item.wire.clone(), item.on_server, item.seq))
+            .filter(|item| self.upload_due(item, now, peer_fresh))
+            .take(20)
+            .map(|item| (item.id.clone(), item.wire.clone()))
             .collect()
     }
 
-    pub fn mark_on_server(&mut self, id: &str, seq: u64) -> Result<(), String> {
+    fn upload_due(&self, item: &Outgoing, now: u64, peer_fresh: bool) -> bool {
+        if item.delivered || item.wire.is_empty() {
+            return false;
+        }
+        if !item.on_server {
+            return true;
+        }
+        now >= item.relay_until && peer_fresh
+    }
+
+    /// The relay accepted this copy. The wire stays until the other phone acks.
+    pub fn mark_on_relay(&mut self, id: &str, seq: u64, relay_until: u64) -> Result<(), String> {
         if let Some(item) = self.state.outbox.iter_mut().find(|item| item.id == id) {
             item.on_server = true;
             item.seq = seq;
-            item.wire.clear();
+            item.relay_until = relay_until;
         }
         self.save_state()
+    }
+
+    /// Drop local wires the other phone has already opened. Receipts are wire
+    /// digests. A piggybacked cursor covers the same fact for later notes.
+    pub fn settle_outbox(&mut self, digests: &[String]) -> Result<(), String> {
+        let mut changed = false;
+        for item in &mut self.state.outbox {
+            if item.delivered {
+                continue;
+            }
+            let acked = !item.digest.is_empty() && digests.iter().any(|digest| digest == &item.digest);
+            let seen = item.sent_after > 0 && self.state.peer_saw >= item.sent_after;
+            if acked || seen {
+                item.delivered = true;
+                item.wire.clear();
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_state()?;
+        }
+        Ok(())
     }
 
     pub fn inbox_token(&self) -> Result<([u8; 16], [u8; 32]), String> {
@@ -852,12 +898,16 @@ impl Chat {
     }
 
     fn row(&self, item: &Hist) -> serde_json::Value {
+        let out = self.state.outbox.iter().find(|out| out.id == item.id);
+        let seen = item.sent_after > 0 && self.state.peer_saw >= item.sent_after;
         let status = if item.dir == 1 {
             "in"
-        } else if self.state.outbox.iter().any(|out| out.id == item.id && !out.on_server) {
-            "pending"
-        } else if self.state.peer_saw >= item.sent_after && item.sent_after > 0 {
+        } else if out.map(|row| row.delivered).unwrap_or(false) || seen {
             "read"
+        } else if out.map(|row| !row.on_server).unwrap_or(false) {
+            "pending"
+        } else if out.map(|row| !row.wire.is_empty() && row.relay_until > 0 && now_secs() >= row.relay_until).unwrap_or(false) {
+            "held"
         } else {
             "sent"
         };
@@ -1086,6 +1136,33 @@ mod tests {
         assert_eq!(a.accept(&reply.wire).unwrap(), "ok");
         assert!(a.state.sent_bytes >= sent_bytes);
         assert!(a.warning().contains("behind"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_note_stays_local_and_is_sent_again_only_when_the_other_phone_is_here() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let sent = a.send(KIND_TEXT, b"later").unwrap();
+        let now = 1_700_000_000u64;
+        let id = a.state.outbox[0].id.clone();
+        let digest = a.state.outbox[0].digest.clone();
+        assert_eq!(a.due_uploads(now, false).len(), 1);
+        a.mark_on_relay(&id, 1, now + RELAY_SECS).unwrap();
+        assert!(a.due_uploads(now + 10, true).is_empty());
+        assert!(!a.state.outbox[0].wire.is_empty());
+        assert!(a.due_uploads(now + RELAY_SECS, false).is_empty());
+        let again = a.due_uploads(now + RELAY_SECS, true);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].1, sent.wire);
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        assert_eq!(b.accept(&again[0].1).unwrap(), "dup");
+        a.settle_outbox(&[digest]).unwrap();
+        assert!(a.state.outbox[0].delivered);
+        assert!(a.state.outbox[0].wire.is_empty());
+        assert!(a.due_uploads(now + RELAY_SECS + 5, true).is_empty());
+        let status = a.messages_json(5)["messages"][0]["status"].as_str().unwrap().to_string();
+        assert_eq!(status, "read");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

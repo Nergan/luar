@@ -1,5 +1,5 @@
 import { fromHex, proofOk, tokenHash } from "./pow.ts";
-import { clientIp, MAX_WIRE, type Store } from "./store.ts";
+import { clientIp, LEGACY_TTL_MS, MAX_WIRE, RELAY_TTL_MS, type Store } from "./store.ts";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -26,6 +26,14 @@ export async function handle(request: Request, store: Store, powBits: number): P
     }
     if (request.method === "POST" && parts[3] === "envelopes" && parts[5] === "ack" && parts.length === 6) {
       return ack(request, store, id, Number(parts[4]));
+    }
+    if (parts[3] === "presence" && parts.length === 4) {
+      if (request.method === "POST") return stamp(request, store, id);
+      if (request.method === "GET") return presence(request, store, id);
+    }
+    if (parts[3] === "receipts" && parts.length === 4) {
+      if (request.method === "GET") return receipts(request, store, id);
+      if (request.method === "POST") return forget(request, store, id);
     }
     return json({ error: "not_found" }, 404);
   } finally {
@@ -61,11 +69,49 @@ async function put(request: Request, store: Store, id: string): Promise<Response
   const wire = Buffer.from(body.wire, "base64");
   if (wire.length === 0 || wire.length > MAX_WIRE) return json({ error: "size" }, 413);
   const sizeClass = Number(body.size_class);
-  const seq = await store.put(id, token, new Uint8Array(wire), sizeClass);
+  const ttl = request.headers.get("x-luar-relay") === "outbox" ? RELAY_TTL_MS : LEGACY_TTL_MS;
+  const seq = await store.put(id, token, new Uint8Array(wire), sizeClass, ttl);
   if (seq === "auth") return json({ error: "auth" }, 401);
   if (seq === "quota") return json({ error: "quota" }, 413);
   if (seq === "size") return json({ error: "size" }, 400);
-  return json({ ok: true, seq }, 200);
+  return json({ ok: true, seq, expires_at: Date.now() + ttl }, 200);
+}
+
+async function stamp(request: Request, store: Store, id: string): Promise<Response> {
+  if (!(await store.allow(`presence:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const result = await store.stamp(id, token);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json({ ok: true }, 200);
+}
+
+async function presence(request: Request, store: Store, id: string): Promise<Response> {
+  if (!(await store.allow(`get:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const result = await store.presence(id, token);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json(result, 200);
+}
+
+async function receipts(request: Request, store: Store, id: string): Promise<Response> {
+  if (!(await store.allow(`get:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const result = await store.receipts(id, token);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json({ digests: result }, 200);
+}
+
+async function forget(request: Request, store: Store, id: string): Promise<Response> {
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const body = await readJson(request);
+  const digests = Array.isArray(body?.digests) ? body.digests.filter((item): item is string => typeof item === "string") : [];
+  const result = await store.forgetReceipts(id, token, digests);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json({ ok: true }, 200);
 }
 
 async function list(request: Request, store: Store, id: string, url: URL): Promise<Response> {

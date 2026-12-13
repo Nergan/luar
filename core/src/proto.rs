@@ -10,6 +10,8 @@ use zeroize::Zeroize;
 pub const BLOCK: u32 = 64 * 1024;
 pub const VERSION: u8 = 1;
 pub const POW_BITS: u32 = 16;
+/// How long a sealed copy may sit on the relay. The phone keeps its own copy.
+pub const RELAY_SECS: u64 = 7 * 24 * 60 * 60;
 pub const MTU: u16 = 512;
 pub const QR_VERSION: i16 = 20;
 pub const SECRETS_LEN: usize = 256;

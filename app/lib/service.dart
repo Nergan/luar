@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
+
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -92,6 +94,22 @@ bool _mailboxUp(String root, Uint8List key) {
     return bridge.command({'op': 'health'})['up'] == true;
   } finally {
     bridge.close();
+  }
+}
+
+/// One health read of the mailbox this phone is using. No pad, no chat list.
+Future<bool> workerUp(Session session) async {
+  try {
+    final reply = session.command({'op': 'server'});
+    final raw = reply['url'];
+    if (raw is! String || !raw.startsWith('https://')) return false;
+    final base = raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
+    final response = await http.get(Uri.parse('$base/v1/health')).timeout(const Duration(seconds: 4));
+    if (response.statusCode != 200) return false;
+    final body = jsonDecode(response.body);
+    return body is Map && body['ok'] == true;
+  } catch (_) {
+    return false;
   }
 }
 

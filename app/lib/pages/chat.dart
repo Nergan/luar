@@ -268,6 +268,8 @@ String _statusLabel(String status) {
       return 'waiting to leave';
     case 'sent':
       return 'sent';
+    case 'held':
+      return 'on this phone';
     case 'read':
       return 'seen';
     default:
