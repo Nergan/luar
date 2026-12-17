@@ -1,12 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
@@ -18,25 +17,31 @@ void luarServiceCallback() {
 }
 
 class LuarTaskHandler extends TaskHandler {
+  String? _keyB64;
+  bool _checking = false;
+
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     if (await mailboxPaused()) {
       await FlutterForegroundTask.stopService();
-      return;
     }
-    await _check();
   }
 
   @override
   void onRepeatEvent(DateTime timestamp) {
-    _check();
+    unawaited(_check());
   }
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
 
   @override
-  void onReceiveData(Object data) {}
+  void onReceiveData(Object data) {
+    if (data is String && data.isNotEmpty) {
+      _keyB64 = data;
+      unawaited(_check());
+    }
+  }
 
   @override
   void onNotificationButtonPressed(String id) {
@@ -60,19 +65,27 @@ class LuarTaskHandler extends TaskHandler {
   void onNotificationDismissed() {}
 
   Future<void> _check() async {
+    if (_checking) return;
+    final encoded = _keyB64;
+    if (encoded == null) return;
+    _checking = true;
     Bridge? bridge;
     try {
-      final stored = await const FlutterSecureStorage().read(key: 'device_key');
-      if (stored == null || stored.isEmpty) return;
-      final key = Uint8List.fromList(base64Decode(stored));
+      if (await mailboxPaused()) {
+        await FlutterForegroundTask.stopService();
+        return;
+      }
+      final key = Uint8List.fromList(base64Decode(encoded));
+      if (key.length != 32) return;
       final root = (await getApplicationSupportDirectory()).path;
       bridge = Bridge.open(root, key);
-      bridge.command({'op': 'sync'});
+      bridge.commandSync({'op': 'sync'});
       FlutterForegroundTask.updateService(notificationText: 'Luar is active', notificationButtons: const [mailboxStopButton]);
     } catch (_) {
       FlutterForegroundTask.updateService(notificationText: 'Luar is active', notificationButtons: const [mailboxStopButton]);
     } finally {
       bridge?.close();
+      _checking = false;
     }
   }
 }
@@ -88,19 +101,10 @@ Future<bool> mailboxPaused() async {
   return (await _pauseMarker()).exists();
 }
 
-bool _mailboxUp(String root, Uint8List key) {
-  final bridge = Bridge.open(root, key);
-  try {
-    return bridge.command({'op': 'health'})['up'] == true;
-  } finally {
-    bridge.close();
-  }
-}
-
 /// One health read of the mailbox this phone is using. No pad, no chat list.
 Future<bool> workerUp(Session session) async {
   try {
-    final reply = session.command({'op': 'server'});
+    final reply = await session.command({'op': 'server'});
     final raw = reply['url'];
     if (raw is! String || !raw.startsWith('https://')) return false;
     final base = raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
@@ -113,21 +117,26 @@ Future<bool> workerUp(Session session) async {
   }
 }
 
-/// Asks the mailbox without freezing the screen. The open files stay locked on this phone, so the question runs beside them and the screen opens the files again afterwards.
+/// One mailbox check through the files this phone already has open.
 Future<bool> askMailbox(Session session) async {
-  final root = session.root;
-  final key = session.key;
-  if (root.isEmpty || key.length != 32) return false;
-  session.bridge?.close();
-  session.bridge = null;
   try {
-    return await Isolate.run(() => _mailboxUp(root, key));
+    final reply = await session.command({'op': 'health'});
+    return reply['up'] == true;
   } catch (_) {
     return false;
-  } finally {
+  }
+}
+
+Future<void> shareMailboxKey(Uint8List key) async {
+  if (key.length != 32) return;
+  final encoded = base64Encode(key);
+  for (var attempt = 0; attempt < 3; attempt++) {
     try {
-      session.bridge ??= Bridge.open(root, key);
+      if (await FlutterForegroundTask.isRunningService) {
+        FlutterForegroundTask.sendDataToTask(encoded);
+      }
     } catch (_) {}
+    if (attempt < 2) await Future<void>.delayed(const Duration(milliseconds: 400));
   }
 }
 

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luar/online_dot.dart';
 import 'package:luar/pages/how.dart';
 import 'package:luar/theme.dart';
+import 'package:luar/widgets.dart';
 
 void main() {
   testWidgets('the explanation names the pad and the mailbox', (tester) async {
@@ -38,6 +39,22 @@ void main() {
     expect(dead.boxShadow, isEmpty);
     expect(dead.border!.top.width, 1);
     expect(dead.border!.top.color, lime);
+  });
+
+  testWidgets('a code paints without throwing', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 190,
+            height: 190,
+            child: QrView(modules: [1, 0, 1, 0, 1, 0, 1, 0, 1], width: 3),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(QrView), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

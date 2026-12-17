@@ -58,8 +58,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _reload() async {
-    widget.session.command({'op': 'sync'});
-    final reply = widget.session.command({'op': 'list'});
+    await widget.session.command({'op': 'sync'});
+    final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
     if (!mounted) return;
     setState(() {
@@ -140,7 +140,7 @@ class _HomePageState extends State<HomePage> {
                       return InkWell(
                         onTap: () async {
                           await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${chat['conv']}', name: name)));
-                          _reload();
+                          await _reload();
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -165,7 +165,7 @@ class _HomePageState extends State<HomePage> {
             child: FilledButton(
               onPressed: () async {
                 await Navigator.push(context, MaterialPageRoute(builder: (_) => MeetPage(session: widget.session)));
-                _reload();
+                await _reload();
               },
               child: const Text('Meet'),
             ),

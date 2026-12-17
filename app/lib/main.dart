@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -25,10 +27,12 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    session.boot().then((_) async {
+    unawaited(session.boot().then((_) async {
+      if (!session.ready) return;
       await Permission.notification.request();
       await startMailboxService();
-    });
+      await shareMailboxKey(session.key);
+    }));
   }
 
   @override
@@ -42,7 +46,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       session.background();
     } else if (state == AppLifecycleState.resumed) {
-      session.foreground();
+      unawaited(session.foreground().then((_) => shareMailboxKey(session.key)));
     }
   }
 

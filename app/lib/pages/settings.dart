@@ -122,6 +122,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             onChanged: (value) async {
               setState(() => checking = value);
               await setMailboxPaused(!value);
+              if (value) await shareMailboxKey(widget.session.key);
               await _loadMailbox();
             },
           ),

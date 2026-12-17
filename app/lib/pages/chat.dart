@@ -50,22 +50,28 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  int _previewGen = 0;
+
   void _preview() {
     final body = _text.text;
+    final generation = ++_previewGen;
     if (body.isEmpty) {
       setState(() => cost = null);
       return;
     }
-    final reply = widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'text', 'len': utf8.encode(body).length});
-    setState(() {
-      cost = (reply['cost'] as num?)?.toInt();
-      error = reply['ok'] == true ? '' : '${reply['error'] ?? ''}';
-    });
+    unawaited(widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'text', 'len': utf8.encode(body).length}).then((reply) {
+      if (!mounted || generation != _previewGen) return;
+      setState(() {
+        cost = (reply['cost'] as num?)?.toInt();
+        error = reply['ok'] == true ? '' : '${reply['error'] ?? ''}';
+      });
+    }));
   }
 
   Future<void> _refresh({bool quiet = false}) async {
-    widget.session.command({'op': 'sync'});
-    final reply = widget.session.command({'op': 'messages', 'conv': widget.conv});
+    if (widget.session.meeting) return;
+    await widget.session.command({'op': 'sync'});
+    final reply = await widget.session.command({'op': 'messages', 'conv': widget.conv});
     if (!mounted || reply['ok'] != true) {
       if (!quiet && mounted && reply['error'] != null) setState(() => error = '${reply['error']}');
       return;
@@ -81,7 +87,7 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _sendText() async {
     final body = _text.text;
     if (body.trim().isEmpty) return;
-    final reply = widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
+    final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
     if (reply['ok'] != true) {
       setState(() => error = '${reply['error']}');
       return;
@@ -91,7 +97,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _sendNote(String kind, String text) async {
-    final reply = widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': kind, 'text': text});
+    final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': kind, 'text': text});
     if (reply['ok'] != true) {
       setState(() => error = '${reply['error']}');
       return;
@@ -114,7 +120,7 @@ class _ChatPageState extends State<ChatPage> {
       setState(() => error = 'That photo is still larger than 1.5 MB after compression.');
       return;
     }
-    final preview = widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'image', 'len': bytes.length});
+    final preview = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'image', 'len': bytes.length});
     if (preview['ok'] != true) {
       setState(() => error = '${preview['error']}');
       return;
@@ -133,7 +139,7 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (go == true) {
-      final reply = widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(bytes)});
+      final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(bytes)});
       if (reply['ok'] != true) {
         setState(() => error = '${reply['error']}');
         return;
@@ -164,19 +170,19 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _gift() async {
-    final reply = widget.session.command({'op': 'gift', 'conv': widget.conv});
+    final reply = await widget.session.command({'op': 'gift', 'conv': widget.conv});
     setState(() => error = reply['ok'] == true ? 'One spare block was handed over.' : '${reply['error']}');
     await _refresh();
   }
 
   Future<void> _rename() async {
-    widget.session.command({'op': 'rename', 'conv': widget.conv, 'name': _name.text.trim()});
+    await widget.session.command({'op': 'rename', 'conv': widget.conv, 'name': _name.text.trim()});
   }
 
   Future<File?> _media(String id) async {
     final dir = await getTemporaryDirectory();
     final dest = '${dir.path}/$id.img';
-    final reply = widget.session.command({'op': 'media', 'conv': widget.conv, 'id': id, 'dest': dest});
+    final reply = await widget.session.command({'op': 'media', 'conv': widget.conv, 'id': id, 'dest': dest});
     if (reply['ok'] != true) return null;
     return File(dest);
   }

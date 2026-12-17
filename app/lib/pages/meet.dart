@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
 import '../format.dart';
+import '../scan_frame.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -38,11 +39,8 @@ class _MeetPageState extends State<MeetPage> {
   CameraController? camera;
   Timer? pump;
   Timer? frames;
-  Uint8List? pending;
-  int pendingW = 0;
-  int pendingH = 0;
-  int pendingStride = 0;
-  bool busy = false;
+  CameraLuma? pending;
+  bool closing = false;
   int done = 0;
   int total = 0;
   int round = 0;
@@ -55,11 +53,16 @@ class _MeetPageState extends State<MeetPage> {
   @override
   void initState() {
     super.initState();
-    final reply = widget.session.command({'op': 'presets'});
+    unawaited(_loadPresets());
+  }
+
+  Future<void> _loadPresets() async {
+    final reply = await widget.session.command({'op': 'presets'});
     final raw = reply['presets'];
-    if (raw is List) {
+    if (!mounted || raw is! List) return;
+    setState(() {
       presets = raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList();
-    }
+    });
   }
 
   @override
@@ -68,13 +71,13 @@ class _MeetPageState extends State<MeetPage> {
     frames?.cancel();
     camera?.dispose();
     _custom.dispose();
-    widget.session.command({'op': 'cancel'});
+    unawaited(widget.session.command({'op': 'cancel'}));
     widget.session.setMeeting(false);
     super.dispose();
   }
 
   Future<void> _beginReceive(int size) async {
-    final reply = widget.session.command({
+    final reply = await widget.session.command({
       'op': 'start_receive',
       'size': size,
       'conv': widget.conv,
@@ -119,9 +122,11 @@ class _MeetPageState extends State<MeetPage> {
           orElse: () => cameras.first,
         ) ??
         cameras.first;
-    final controller = CameraController(back, ResolutionPreset.medium, enableAudio: false, imageFormatGroup: ImageFormatGroup.yuv420);
+    final controller = CameraController(back, ResolutionPreset.veryHigh, enableAudio: false, imageFormatGroup: ImageFormatGroup.yuv420);
     await controller.initialize();
+    await widget.session.bridge?.resetScan();
     scanningPad = pad;
+    closing = false;
     camera = controller;
     widget.session.setMeeting(true);
     setState(() {
@@ -136,55 +141,71 @@ class _MeetPageState extends State<MeetPage> {
   }
 
   void _onCamera(CameraImage image) {
-    if (busy || pending != null) return;
     if (image.planes.isEmpty) return;
     final plane = image.planes.first;
-    if (plane.bytesPerRow <= 0 || plane.bytes.isEmpty) return;
-    final rows = plane.bytes.length ~/ plane.bytesPerRow;
-    pending = Uint8List.fromList(plane.bytes);
-    pendingW = image.width;
-    pendingH = rows < image.height ? rows : image.height;
-    pendingStride = plane.bytesPerRow;
+    final luma = cameraLuma(
+      bytes: plane.bytes,
+      width: image.width,
+      height: image.height,
+      bytesPerRow: plane.bytesPerRow,
+      bytesPerPixel: plane.bytesPerPixel ?? 1,
+    );
+    if (luma == null) return;
+    pending = luma;
   }
 
   void _pump() {
-    final frame = pending;
-    final current = widget.session.bridge;
-    if (frame == null || current == null || busy) return;
-    pending = null;
-    busy = true;
     try {
-      if (scanningPad) {
-        final result = current.ingest(frame, pendingW, pendingH, pendingStride);
-        if (!mounted || result.done < 0) return;
-        setState(() {
-          done = result.done;
-          total = result.total;
-        });
-        if (result.complete) {
-          _stopCamera();
-          final reply = widget.session.command({'op': 'finish_receive'});
-          if (reply['ok'] == true) {
-            matchedConv = '${reply['conv']}';
-            setState(() => step = _Step.matched);
-          } else {
-            setState(() => error = '${reply['error']}');
-          }
-        }
-      } else {
-        final found = current.readQr(frame, pendingW, pendingH, pendingStride);
-        if (found != null && found.length == 42 && found[5] == 0) {
-          requestBytes = found;
-          _stopCamera();
-          final size = found[22] | (found[23] << 8) | (found[24] << 16) | (found[25] << 24);
-          setState(() {
-            chosen = size;
-            step = _Step.confirm;
-          });
-        }
+      _readPending();
+    } catch (_) {
+      if (mounted) setState(() => error = 'The camera frame could not be read.');
+    }
+  }
+
+  void _readPending() {
+    final frame = pending;
+    pending = null;
+    final current = widget.session.bridge;
+    if (current == null) return;
+    if (frame != null) {
+      current.submitFrame(frame.bytes, frame.width, frame.height, frame.stride, frame.pixel, scanningPad);
+    }
+    final result = current.pollScan();
+    if (!mounted || closing) return;
+    if (scanningPad) {
+      setState(() {
+        done = result.done;
+        total = result.total;
+      });
+      if (result.complete) {
+        closing = true;
+        unawaited(_finishPad());
       }
-    } finally {
-      busy = false;
+      return;
+    }
+    final found = result.request;
+    if (found != null && found.length == 42 && found[5] == 0) {
+      closing = true;
+      requestBytes = found;
+      final size = found[22] | (found[23] << 8) | (found[24] << 16) | (found[25] << 24);
+      unawaited(_stopCamera());
+      setState(() {
+        chosen = size;
+        step = _Step.confirm;
+      });
+    }
+  }
+
+  Future<void> _finishPad() async {
+    await _stopCamera();
+    final reply = await widget.session.command({'op': 'finish_receive'});
+    if (!mounted) return;
+    if (reply['ok'] == true) {
+      matchedConv = '${reply['conv']}';
+      setState(() => step = _Step.matched);
+    } else {
+      closing = false;
+      setState(() => error = '${reply['error']}');
     }
   }
 
@@ -219,7 +240,7 @@ class _MeetPageState extends State<MeetPage> {
     await Future<void>.delayed(const Duration(seconds: 2));
     await motion?.cancel();
     entropy.add(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
-    final reply = widget.session.command({
+    final reply = await widget.session.command({
       'op': 'start_show',
       'request_b64': base64Encode(request),
       'entropy_b64': base64Encode(entropy.toBytes()),
@@ -240,26 +261,36 @@ class _MeetPageState extends State<MeetPage> {
       error = '';
     });
     frames?.cancel();
-    frames = Timer.periodic(const Duration(milliseconds: 80), (_) => _tick());
+    frames = Timer.periodic(const Duration(milliseconds: 80), (_) {
+      unawaited(_tick());
+    });
   }
 
-  void _tick() {
-    final current = widget.session.bridge;
-    if (current == null) return;
-    final frame = current.nextFrame();
-    if (frame == null || !mounted) return;
-    setState(() {
-      liveModules = frame.modules;
-      liveWidth = frame.width;
-      segment = frame.segment;
-      total = frame.total;
-      round = frame.round;
-    });
+  bool ticking = false;
+
+  Future<void> _tick() async {
+    if (ticking) return;
+    ticking = true;
+    try {
+      final frame = await widget.session.bridge?.nextFrame();
+      if (frame == null || !mounted) return;
+      setState(() {
+        liveModules = frame.modules;
+        liveWidth = frame.width;
+        segment = frame.segment;
+        total = frame.total;
+        round = frame.round;
+      });
+    } catch (_) {
+      // The previous code stays up. The next tick tries again.
+    } finally {
+      ticking = false;
+    }
   }
 
   Future<void> _finishShow() async {
     frames?.cancel();
-    final reply = widget.session.command({'op': 'finish_show'});
+    final reply = await widget.session.command({'op': 'finish_show'});
     widget.session.setMeeting(false);
     if (reply['ok'] != true) {
       setState(() => error = '${reply['error']}');
@@ -336,7 +367,13 @@ class _MeetPageState extends State<MeetPage> {
         return [
           Text('Hold this still. ${bytesLabel(chosen)}, ${meetingTime(seconds)}.'),
           const SizedBox(height: 12),
-          QrView(modules: requestModules, width: requestWidth),
+          ColoredBox(
+            color: paper,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: QrView(modules: requestModules, width: requestWidth),
+            ),
+          ),
           const SizedBox(height: 12),
           const Text('When their screen starts moving, scan it. Do not photograph this code.'),
           const SizedBox(height: 12),
@@ -371,9 +408,11 @@ class _MeetPageState extends State<MeetPage> {
           const Text('Ask them to tap Finish. The pad is already on this phone.'),
           const SizedBox(height: 16),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               widget.session.setMeeting(false);
-              _openChat(matchedConv.isEmpty ? _latestConv() : matchedConv, 'In person');
+              final conv = matchedConv.isEmpty ? await _latestConv() : matchedConv;
+              if (!mounted) return;
+              _openChat(conv, 'In person');
             },
             child: const Text('Open the chat'),
           ),
@@ -383,8 +422,8 @@ class _MeetPageState extends State<MeetPage> {
     }
   }
 
-  String _latestConv() {
-    final reply = widget.session.command({'op': 'list'});
+  Future<String> _latestConv() async {
+    final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
     if (raw is List && raw.isNotEmpty && raw.first is Map) {
       return '${(raw.first as Map)['conv']}';
@@ -395,27 +434,27 @@ class _MeetPageState extends State<MeetPage> {
   Widget _cameraOrBoard() {
     if (step == _Step.show) {
       return Scaffold(
-        backgroundColor: black,
+        backgroundColor: paper,
         body: SafeArea(
           child: Column(
             children: [
               const Padding(
                 padding: EdgeInsets.all(16),
-                child: Text('Keep this facing their camera. Tap Finish when they show a check.', style: TextStyle(color: paper)),
+                child: Text('Keep this facing their camera. Tap Finish when they show a check.', style: TextStyle(color: black)),
               ),
               Expanded(
                 child: liveWidth == 0
-                    ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: paper)))
+                    ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: black)))
                     : QrView(modules: liveModules, width: liveWidth, light: paper, dark: black),
               ),
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   children: [
-                    Text('Block $segment of $total · pass $round', style: const TextStyle(color: paper)),
+                    Text('Block $segment of $total · pass $round', style: const TextStyle(color: black)),
                     const SizedBox(height: 8),
                     FilledButton(onPressed: _finishShow, child: const Text('Finish')),
-                    if (error.isNotEmpty) Text(error, style: const TextStyle(color: paper)),
+                    if (error.isNotEmpty) Text(error, style: const TextStyle(color: black)),
                   ],
                 ),
               ),
@@ -440,11 +479,15 @@ class _MeetPageState extends State<MeetPage> {
                   scanningPad ? 'Read $done of $total blocks' : 'Looking for their still code',
                   style: const TextStyle(color: paper, fontSize: 18),
                 ),
+                if (error.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(error, style: const TextStyle(color: paper)),
+                ],
                 const SizedBox(height: 8),
                 OutlinedButton(
                   onPressed: () async {
                     await _stopCamera();
-                    widget.session.command({'op': 'cancel'});
+                    await widget.session.command({'op': 'cancel'});
                     widget.session.setMeeting(false);
                     if (mounted) setState(() => step = _Step.pick);
                   },

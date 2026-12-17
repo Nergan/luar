@@ -14,39 +14,51 @@ class QrView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     return AspectRatio(
       aspectRatio: 1,
-      child: CustomPaint(painter: _QrPainter(modules, width, light, dark)),
+      child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
     );
   }
 }
 
 class _QrPainter extends CustomPainter {
-  _QrPainter(this.modules, this.width, this.light, this.dark);
+  _QrPainter(this.modules, this.width, this.light, this.dark, this.dpr);
   final List<int> modules;
   final int width;
   final Color light;
   final Color dark;
+  final double dpr;
 
   @override
   void paint(Canvas canvas, Size size) {
     const quiet = 4;
     final cells = width + quiet * 2;
-    final cell = size.shortestSide / cells;
-    final origin = Offset((size.width - cells * cell) / 2, (size.height - cells * cell) / 2);
-    canvas.drawRect(origin & Size(cells * cell, cells * cell), Paint()..color = light);
-    final paint = Paint()..color = dark;
+    if (cells <= 0 || size.shortestSide <= 0) return;
+    final scale = dpr <= 0 ? 1.0 : dpr;
+    final physical = size.shortestSide * scale;
+    final cellPx = math.max(1, (physical / cells).floor());
+    final cell = cellPx / scale;
+    final side = cells * cell;
+    final origin = Offset(((size.width - side) / 2 * scale).round() / scale, ((size.height - side) / 2 * scale).round() / scale);
+    final fill = Paint()
+      ..color = light
+      ..isAntiAlias = false;
+    final mark = Paint()
+      ..color = dark
+      ..isAntiAlias = false;
+    canvas.drawRect(origin & Size(side, side), fill);
     for (var y = 0; y < width; y++) {
       for (var x = 0; x < width; x++) {
         final index = y * width + x;
         if (index >= modules.length || modules[index] == 0) continue;
-        canvas.drawRect(origin + Offset((x + quiet) * cell, (y + quiet) * cell) & Size(cell, cell), paint);
+        canvas.drawRect(origin + Offset((x + quiet) * cell, (y + quiet) * cell) & Size(cell, cell), mark);
       }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _QrPainter old) => old.modules != modules || old.width != width;
+  bool shouldRepaint(covariant _QrPainter old) => old.modules != modules || old.width != width || old.dpr != dpr;
 }
 
 class BalanceBar extends StatelessWidget {

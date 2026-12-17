@@ -9,7 +9,9 @@ use fs2::FileExt;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use zeroize::Zeroize;
 
 enum Ritual {
@@ -27,8 +29,43 @@ struct Inner {
     ritual: Ritual,
 }
 
+struct Job {
+    luma: Vec<u8>,
+    width: usize,
+    height: usize,
+    stride: usize,
+    pixel: usize,
+    ingest: bool,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Published {
+    done: i32,
+    total: i32,
+    complete: bool,
+    payload: Vec<u8>,
+}
+
+struct Scan {
+    stop: AtomicBool,
+    generation: AtomicU64,
+    job: Mutex<Option<Job>>,
+    wake: Condvar,
+    published: Mutex<Published>,
+}
+
+pub struct ScanView {
+    pub done: i32,
+    pub total: i32,
+    pub complete: bool,
+    pub payload: Vec<u8>,
+}
+
 pub struct Core {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    scan: Arc<Scan>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Core {
@@ -44,23 +81,95 @@ impl Core {
         lock.try_lock_exclusive().map_err(|_| "Luar is already running. Close the other window and try again.".to_string())?;
         let server = include_str!("server.txt").trim().to_string();
         Ok(Self {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 root: root.to_path_buf(),
                 key: *key,
                 _lock: lock,
                 agent: net::agent(),
                 server,
                 ritual: Ritual::Idle,
+            })),
+            scan: Arc::new(Scan {
+                stop: AtomicBool::new(false),
+                generation: AtomicU64::new(1),
+                job: Mutex::new(None),
+                wake: Condvar::new(),
+                published: Mutex::new(Published::default()),
             }),
+            worker: Mutex::new(None),
         })
     }
 
     pub fn command(&self, request: &Value) -> Value {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.command_inner(request))) {
+            Ok(value) => value,
+            Err(_) => json!({"ok": false, "error": "Luar hit an unexpected error and stopped that step."}),
+        }
+    }
+
+    fn command_inner(&self, request: &Value) -> Value {
+        let op = request.get("op").and_then(|value| value.as_str()).unwrap_or("");
+        if op == "health" {
+            let (agent, server) = {
+                let inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+                (inner.agent.clone(), inner.server.clone())
+            };
+            let ok = net::health(&agent, &server).unwrap_or(false);
+            return json!({"ok": true, "up": ok});
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        if op == "start_receive" || op == "cancel" {
+            self.scan.reset();
+        }
         match dispatch(&mut inner, request) {
             Ok(value) => value,
             Err(err) => json!({"ok": false, "error": err}),
         }
+    }
+
+    /// Queue one camera frame and return. The finder runs on one background thread.
+    pub fn submit_frame(&self, luma: &[u8], width: usize, height: usize, stride: usize, pixel: usize, ingest: bool) {
+        if luma.len() > 8 * 1024 * 1024 || width == 0 || height == 0 {
+            return;
+        }
+        self.ensure_worker();
+        let generation = self.scan.generation.load(Ordering::SeqCst);
+        let mut slot = self.scan.job.lock().unwrap_or_else(|err| err.into_inner());
+        *slot = Some(Job {
+            luma: luma.to_vec(),
+            width,
+            height,
+            stride,
+            pixel: pixel.max(1),
+            ingest,
+            generation,
+        });
+        self.scan.wake.notify_one();
+    }
+
+    pub fn poll_scan(&self) -> ScanView {
+        let mut published = self.scan.published.lock().unwrap_or_else(|err| err.into_inner());
+        ScanView {
+            done: published.done,
+            total: published.total,
+            complete: published.complete,
+            payload: std::mem::take(&mut published.payload),
+        }
+    }
+
+    fn ensure_worker(&self) {
+        let mut worker = self.worker.lock().unwrap_or_else(|err| err.into_inner());
+        if worker.is_some() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let scan = Arc::clone(&self.scan);
+        *worker = Some(std::thread::spawn(move || scan_loop(inner, scan)));
+    }
+
+    pub fn reset_scan(&self) {
+        let _guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        self.scan.reset();
     }
 
     pub fn next_qr(&self, out: &mut [u8]) -> Result<(i32, i32, i32, i32), String> {
@@ -89,6 +198,74 @@ impl Core {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.key.zeroize();
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.scan.shutdown();
+        if let Some(handle) = self.worker.lock().unwrap_or_else(|err| err.into_inner()).take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Scan {
+    /// Caller holds the session mutex, so a frame cannot publish between the bump and the clear.
+    fn reset(&self) {
+        let mut published = self.published.lock().unwrap_or_else(|err| err.into_inner());
+        let mut job = self.job.lock().unwrap_or_else(|err| err.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *job = None;
+        *published = Published::default();
+    }
+
+    fn shutdown(&self) {
+        let _job = self.job.lock().unwrap_or_else(|err| err.into_inner());
+        self.stop.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+}
+
+fn scan_loop(inner: Arc<Mutex<Inner>>, scan: Arc<Scan>) {
+    loop {
+        let job = {
+            let mut slot = scan.job.lock().unwrap_or_else(|err| err.into_inner());
+            loop {
+                if scan.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(job) = slot.take() {
+                    break job;
+                }
+                slot = scan.wake.wait(slot).unwrap_or_else(|err| err.into_inner());
+            }
+        };
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::qr::decode_camera(&job.luma, job.width, job.height, job.stride, job.pixel)
+        }));
+        let bytes = decoded.unwrap_or_default();
+        if scan.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut guard = inner.lock().unwrap_or_else(|err| err.into_inner());
+        let mut published = scan.published.lock().unwrap_or_else(|err| err.into_inner());
+        if scan.generation.load(Ordering::SeqCst) != job.generation {
+            continue;
+        }
+        if job.ingest {
+            let Ritual::Recv(recv) = &mut guard.ritual else { continue };
+            if bytes.is_empty() {
+                continue;
+            }
+            if let Ok(progress) = recv.ingest(&bytes) {
+                published.done = progress.done as i32;
+                published.total = progress.total as i32;
+                published.complete = progress.complete;
+            }
+        } else if bytes.len() == 42 && bytes.get(5) == Some(&0) {
+            published.payload = bytes;
+        }
     }
 }
 
@@ -326,6 +503,50 @@ fn kind_of(name: &str) -> Result<u8, String> {
 
 fn need_str<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(|v| v.as_str()).ok_or_else(|| format!("Missing {key}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("luar-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_second_open_fails_without_waiting() {
+        let dir = scratch("lock");
+        let key = [9u8; 32];
+        let first = Core::open(&dir, &key).unwrap();
+        let started = Instant::now();
+        let err = match Core::open(&dir, &key) {
+            Ok(_) => panic!("a second open should fail while the first still holds the lock"),
+            Err(err) => err,
+        };
+        assert!(err.contains("already running"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(first);
+        assert!(Core::open(&dir, &key).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn submit_returns_before_the_finder_finishes() {
+        let dir = scratch("scan");
+        let core = Core::open(&dir, &[3u8; 32]).unwrap();
+        let started = core.command(&json!({"op": "start_receive", "size": 262144}));
+        assert_eq!(started.get("ok").and_then(|value| value.as_bool()), Some(true));
+        let frame = vec![80u8; 420 * 300];
+        let started_at = Instant::now();
+        core.submit_frame(&frame, 420, 300, 420, 1, true);
+        assert!(started_at.elapsed() < Duration::from_millis(200), "submit blocked for {:?}", started_at.elapsed());
+        drop(core);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn decode_hex_16(text: &str) -> Result<[u8; 16], String> {

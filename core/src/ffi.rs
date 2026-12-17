@@ -1,10 +1,20 @@
 //! The Dart side sends commands and, on the hot path, one frame at a time.
 
 use crate::app::Core;
-use std::ffi::CStr;
+use std::cell::RefCell;
+use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::slice;
+
+thread_local! {
+    static OPEN_ERROR: RefCell<CString> = RefCell::new(CString::new("").expect("empty"));
+}
+
+fn remember_open_error(err: &str) {
+    let text = CString::new(err.replace('\0', " ")).unwrap_or_else(|_| CString::new("Luar could not open its files.").expect("fallback"));
+    OPEN_ERROR.with(|slot| *slot.borrow_mut() = text);
+}
 
 fn ok_core<'a>(core: *mut Core) -> Result<&'a Core, i32> {
     if core.is_null() {
@@ -19,19 +29,36 @@ fn ok_core<'a>(core: *mut Core) -> Result<&'a Core, i32> {
 #[no_mangle]
 pub unsafe extern "C" fn luar_open(root: *const c_char, key: *const u8, key_len: usize) -> *mut Core {
     if root.is_null() || key.is_null() || key_len != 32 {
+        remember_open_error("Luar could not open its files.");
         return ptr::null_mut();
     }
     let path = match unsafe { CStr::from_ptr(root) }.to_str() {
         Ok(path) => path,
-        Err(_) => return ptr::null_mut(),
+        Err(_) => {
+            remember_open_error("Luar could not open its files.");
+            return ptr::null_mut();
+        }
     };
     let key = unsafe { slice::from_raw_parts(key, 32) };
     let mut key_arr = [0u8; 32];
     key_arr.copy_from_slice(key);
     match Core::open(std::path::Path::new(path), &key_arr) {
-        Ok(core) => Box::into_raw(Box::new(core)),
-        Err(_) => ptr::null_mut(),
+        Ok(core) => {
+            remember_open_error("");
+            Box::into_raw(Box::new(core))
+        }
+        Err(err) => {
+            remember_open_error(&err);
+            ptr::null_mut()
+        }
     }
+}
+
+/// # Safety
+/// The pointer is valid until the next `luar_open` on this thread. Copy it immediately.
+#[no_mangle]
+pub unsafe extern "C" fn luar_last_error() -> *const c_char {
+    OPEN_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
 /// # Safety
@@ -124,6 +151,72 @@ pub unsafe extern "C" fn luar_read_qr(luma: *const u8, width: c_int, height: c_i
 }
 
 /// # Safety
+/// `luma` points at `luma_len` bytes. Copies the frame and returns at once.
+/// The finder runs on one background thread. `ingest` is 1 while a pad is being read.
+#[no_mangle]
+pub unsafe extern "C" fn luar_submit_frame(
+    core: *mut Core,
+    luma: *const u8,
+    luma_len: usize,
+    width: c_int,
+    height: c_int,
+    stride: c_int,
+    pixel: c_int,
+    ingest: c_int,
+) -> c_int {
+    let core = match ok_core(core) {
+        Ok(core) => core,
+        Err(code) => return code,
+    };
+    if luma.is_null() || width <= 0 || height <= 0 || stride <= 0 || luma_len == 0 || luma_len > 8 * 1024 * 1024 {
+        return -1;
+    }
+    let frame = unsafe { slice::from_raw_parts(luma, luma_len) };
+    core.submit_frame(frame, width as usize, height as usize, stride as usize, pixel.max(1) as usize, ingest != 0);
+    0
+}
+
+/// # Safety
+/// Writes the latest pad progress. If a still request was read, copies it into `out` and returns its length.
+/// Returns 0 when there is no still request waiting, and -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn luar_poll_scan(core: *mut Core, done: *mut c_int, total: *mut c_int, complete: *mut c_int, out: *mut u8, cap: usize) -> c_int {
+    let core = match ok_core(core) {
+        Ok(core) => core,
+        Err(code) => return code,
+    };
+    if done.is_null() || total.is_null() || complete.is_null() {
+        return -1;
+    }
+    let view = core.poll_scan();
+    unsafe {
+        *done = view.done;
+        *total = view.total;
+        *complete = if view.complete { 1 } else { 0 };
+    }
+    if view.payload.is_empty() || out.is_null() {
+        return 0;
+    }
+    if view.payload.len() > cap {
+        return -1;
+    }
+    unsafe { ptr::copy_nonoverlapping(view.payload.as_ptr(), out, view.payload.len()) };
+    view.payload.len() as c_int
+}
+
+/// # Safety
+/// `core` came from `luar_open`. Drops a queued frame and the last still request.
+#[no_mangle]
+pub unsafe extern "C" fn luar_scan_reset(core: *mut Core) -> c_int {
+    let core = match ok_core(core) {
+        Ok(core) => core,
+        Err(code) => return code,
+    };
+    core.reset_scan();
+    0
+}
+
+/// # Safety
 /// `luma` holds one grayscale frame of `height` rows and `stride` bytes each.
 /// Returns 1 when the pad is complete, 0 while it is still filling, and -1 on error.
 #[no_mangle]
@@ -154,5 +247,28 @@ pub unsafe extern "C" fn luar_ingest(
             complete
         }
         Err(_) => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn last_error_names_a_second_open() {
+        let dir = std::env::temp_dir().join(format!("luar-ffi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+        let key = [7u8; 32];
+        let first = unsafe { luar_open(path.as_ptr(), key.as_ptr(), key.len()) };
+        assert!(!first.is_null());
+        let second = unsafe { luar_open(path.as_ptr(), key.as_ptr(), key.len()) };
+        assert!(second.is_null());
+        let msg = unsafe { CStr::from_ptr(luar_last_error()) }.to_str().unwrap();
+        assert!(msg.contains("already running"), "{msg}");
+        unsafe { luar_close(first) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
