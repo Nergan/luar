@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 
 const ink = Color(0xFF1E1E1E);
 const lime = Color(0xFFDEFBAC);
-const paper = Color(0xFFFFFFFF);
-const black = Color(0xFF000000);
 const luarRadius = BorderRadius.all(Radius.circular(16));
 
 ThemeData luarTheme() {

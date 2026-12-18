@@ -6,7 +6,7 @@ import 'format.dart';
 import 'theme.dart';
 
 class QrView extends StatelessWidget {
-  const QrView({super.key, required this.modules, required this.width, this.light = paper, this.dark = black});
+  const QrView({super.key, required this.modules, required this.width, this.light = lime, this.dark = ink});
   final List<int> modules;
   final int width;
   final Color light;

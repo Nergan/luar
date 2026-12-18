@@ -368,7 +368,7 @@ class _MeetPageState extends State<MeetPage> {
           Text('Hold this still. ${bytesLabel(chosen)}, ${meetingTime(seconds)}.'),
           const SizedBox(height: 12),
           ColoredBox(
-            color: paper,
+            color: lime,
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: QrView(modules: requestModules, width: requestWidth),
@@ -434,27 +434,27 @@ class _MeetPageState extends State<MeetPage> {
   Widget _cameraOrBoard() {
     if (step == _Step.show) {
       return Scaffold(
-        backgroundColor: paper,
+        backgroundColor: ink,
         body: SafeArea(
           child: Column(
             children: [
               const Padding(
                 padding: EdgeInsets.all(16),
-                child: Text('Keep this facing their camera. Tap Finish when they show a check.', style: TextStyle(color: black)),
+                child: Text('Keep this facing their camera. Tap Finish when they show a check.', style: TextStyle(color: lime)),
               ),
               Expanded(
                 child: liveWidth == 0
-                    ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: black)))
-                    : QrView(modules: liveModules, width: liveWidth, light: paper, dark: black),
+                    ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
+                    : QrView(modules: liveModules, width: liveWidth),
               ),
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   children: [
-                    Text('Block $segment of $total · pass $round', style: const TextStyle(color: black)),
+                    Text('Block $segment of $total · pass $round', style: const TextStyle(color: lime)),
                     const SizedBox(height: 8),
                     FilledButton(onPressed: _finishShow, child: const Text('Finish')),
-                    if (error.isNotEmpty) Text(error, style: const TextStyle(color: black)),
+                    if (error.isNotEmpty) Text(error, style: const TextStyle(color: lime)),
                   ],
                 ),
               ),
@@ -465,7 +465,7 @@ class _MeetPageState extends State<MeetPage> {
     }
     final preview = camera;
     return Scaffold(
-      backgroundColor: black,
+      backgroundColor: ink,
       body: Stack(
         children: [
           if (preview != null && preview.value.isInitialized) CameraPreview(preview),
@@ -477,11 +477,11 @@ class _MeetPageState extends State<MeetPage> {
               children: [
                 Text(
                   scanningPad ? 'Read $done of $total blocks' : 'Looking for their still code',
-                  style: const TextStyle(color: paper, fontSize: 18),
+                  style: const TextStyle(color: lime, fontSize: 18),
                 ),
                 if (error.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(error, style: const TextStyle(color: paper)),
+                  Text(error, style: const TextStyle(color: lime)),
                 ],
                 const SizedBox(height: 8),
                 OutlinedButton(

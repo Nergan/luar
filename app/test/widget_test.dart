@@ -54,6 +54,9 @@ void main() {
       ),
     );
     expect(find.byType(QrView), findsOneWidget);
+    final code = tester.widget<QrView>(find.byType(QrView));
+    expect(code.light, lime);
+    expect(code.dark, ink);
     expect(tester.takeException(), isNull);
   });
 }

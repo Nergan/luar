@@ -324,6 +324,19 @@ mod tests {
     }
 
     #[test]
+    fn ink_modules_on_a_lime_field_still_read() {
+        let frame = symbol(3);
+        let (mw, modules) = encode_modules(&frame, crate::proto::QR_VERSION).unwrap();
+        let (side, qr) = paint(&modules, mw, 4);
+        let blurred = blur3(&qr, side);
+        let (w, h, stride, mut luma) = place(&blurred, side, side + 40, side + 40, 16, 1);
+        for px in &mut luma {
+            *px = (0x1e + (*px as u16) * (0xde - 0x1e) / 255) as u8;
+        }
+        assert_eq!(decode_camera(&luma, w, h, stride, 1), frame);
+    }
+
+    #[test]
     fn noise_does_not_hang() {
         let mut noise = vec![0u8; 180 * 120];
         for (i, cell) in noise.iter_mut().enumerate() {
