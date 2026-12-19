@@ -185,37 +185,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _nick,
-                style: const TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600),
-                cursorColor: lime,
-                textInputAction: TextInputAction.done,
-                decoration: const InputDecoration(
-                  hintText: 'Your name',
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                ),
-                onSubmitted: (_) => _saveNick(),
-              ),
-            ),
-            const SizedBox(width: 8),
-            OnlineDot(online: online),
-          ],
-        ),
+        title: _NameMark(controller: _nick, online: online, onSubmitted: _saveNick),
         actions: [
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),
         ],
       ),
-      body: Column(
+      body: Stack(
         children: [
+          Column(
+            children: [
           if (update != null)
             Container(
               width: double.infinity,
@@ -236,10 +215,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Expanded(
             child: chats.isEmpty
                 ? const Padding(
-                    padding: EdgeInsets.all(24),
+                    padding: EdgeInsets.fromLTRB(24, 24, 24, 88),
                     child: Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
                   )
                 : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 88),
                     itemCount: chats.length,
                     itemBuilder: (context, index) {
                       final chat = chats[index];
@@ -282,23 +262,105 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     },
                   ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Column(
-              children: [
-                if (!room) const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
-                const SizedBox(height: 12),
-                Center(
-                  child: SizedBox(
-                    width: 96,
-                    child: MeetIcon(icon: Icons.bluetooth, tooltip: 'Meet nearby', onPressed: room ? _meet : null),
-                  ),
-                ),
-              ],
+            ],
+          ),
+          if (!room)
+            Positioned(
+              left: 16,
+              right: 88,
+              bottom: 20 + MediaQuery.paddingOf(context).bottom,
+              child: const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
+            ),
+          Positioned(
+            right: 16,
+            bottom: 16 + MediaQuery.paddingOf(context).bottom,
+            child: SizedBox(
+              width: 56,
+              height: 52,
+              child: MeetIcon(icon: Icons.bluetooth, tooltip: 'Meet nearby', onPressed: room ? _meet : null),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _NameMark extends StatefulWidget {
+  const _NameMark({required this.controller, required this.online, required this.onSubmitted});
+  final TextEditingController controller;
+  final bool online;
+  final VoidCallback onSubmitted;
+
+  @override
+  State<_NameMark> createState() => _NameMarkState();
+}
+
+class _NameMarkState extends State<_NameMark> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_paint);
+  }
+
+  @override
+  void didUpdateWidget(_NameMark old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_paint);
+      widget.controller.addListener(_paint);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_paint);
+    super.dispose();
+  }
+
+  void _paint() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const style = TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final sample = widget.controller.text.isEmpty ? 'Your name' : widget.controller.text;
+        final painter = TextPainter(text: const TextSpan(text: '', style: style), maxLines: 1, textDirection: Directionality.of(context));
+        painter.text = TextSpan(text: sample, style: style);
+        final limit = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
+        painter.layout(maxWidth: limit);
+        final room = limit - 22;
+        final width = (painter.width + 12).clamp(64.0, room < 64 ? 64.0 : room);
+        painter.dispose();
+        return Row(
+          children: [
+            SizedBox(
+              width: width,
+              child: TextField(
+                controller: widget.controller,
+                style: style,
+                cursorColor: lime,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(
+                  hintText: 'Your name',
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                ),
+                onSubmitted: (_) => widget.onSubmitted(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OnlineDot(online: widget.online),
+          ],
+        );
+      },
     );
   }
 }

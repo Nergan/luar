@@ -39,6 +39,7 @@ class _NearPageState extends State<NearPage> {
   String peerName = '';
   String note = '';
   String radioNote = '';
+  String hint = '';
   String savedConv = '';
   String savedName = '';
   int free = 0;
@@ -131,7 +132,14 @@ class _NearPageState extends State<NearPage> {
           phase = on ? _Phase.browse : _Phase.radio;
         });
       case NearPeers(:final peers):
-        if (phase == _Phase.browse) setState(() => this.peers = peers);
+        if (phase == _Phase.browse || phase == _Phase.opening) {
+          setState(() {
+            this.peers = peers;
+            if (peers.isNotEmpty) hint = '';
+          });
+        }
+      case NearHint(:final text):
+        if (phase == _Phase.browse || phase == _Phase.opening) setState(() => hint = text);
       case NearHelloEvent(:final nick, :final ceiling, :final conv):
         peerName = nick.isEmpty ? 'Luar' : nick;
         peerCeiling = ceiling;
@@ -494,7 +502,21 @@ class _NearPageState extends State<NearPage> {
                   ),
                 )
               : peers.isEmpty
-                  ? const Center(child: Padding(padding: EdgeInsets.all(28), child: Text('Looking for another Luar nearby.', textAlign: TextAlign.center, style: TextStyle(fontSize: 20))))
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const TrailingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20)),
+                            if (hint.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
                   : ListView.builder(
                       itemCount: peers.length,
                       itemBuilder: (context, index) {

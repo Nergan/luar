@@ -71,4 +71,12 @@ void main() {
     expect(compareNodes([1, 2], [1, 3]), lessThan(0));
     expect(compareNodes([4], [4]), 0);
   });
+
+  test('a second hello from the same phone is the same request', () {
+    expect(classifyHello(busy: false, leading: false, sameGuest: false, nodeOrder: 1), HelloGate.invite);
+    expect(classifyHello(busy: true, leading: false, sameGuest: true, nodeOrder: 1), HelloGate.ignore);
+    expect(classifyHello(busy: true, leading: false, sameGuest: false, nodeOrder: 1), HelloGate.busy);
+    expect(classifyHello(busy: true, leading: true, sameGuest: false, nodeOrder: -1), HelloGate.ignore);
+    expect(classifyHello(busy: true, leading: true, sameGuest: false, nodeOrder: 1), HelloGate.yieldToThem);
+  });
 }

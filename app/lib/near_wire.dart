@@ -124,6 +124,17 @@ NearMsg? decodeNear(Uint8List bytes) {
   }
 }
 
+enum HelloGate { invite, ignore, busy, yieldToThem }
+
+/// What a repeated or crossed hello means. A second hello from the phone we
+/// already asked is the same request, not a new one.
+HelloGate classifyHello({required bool busy, required bool leading, required bool sameGuest, required int nodeOrder}) {
+  if (busy && !leading && sameGuest) return HelloGate.ignore;
+  if (busy && leading) return nodeOrder <= 0 ? HelloGate.ignore : HelloGate.yieldToThem;
+  if (busy) return HelloGate.busy;
+  return HelloGate.invite;
+}
+
 int compareNodes(List<int> a, List<int> b) {
   final n = a.length < b.length ? a.length : b.length;
   for (var i = 0; i < n; i++) {

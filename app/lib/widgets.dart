@@ -411,6 +411,41 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
   }
 }
 
+/// [text] with a dot count that walks from one to three.
+class TrailingDots extends StatefulWidget {
+  const TrailingDots({super.key, required this.text, this.style});
+  final String text;
+  final TextStyle? style;
+
+  @override
+  State<TrailingDots> createState() => _TrailingDotsState();
+}
+
+class _TrailingDotsState extends State<TrailingDots> {
+  Timer? _timer;
+  int _count = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 400), (_) {
+      if (!mounted) return;
+      setState(() => _count = _count == 3 ? 1 : _count + 1);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('${widget.text}${'.' * _count}', textAlign: TextAlign.center, style: widget.style);
+  }
+}
+
 class MeetIcon extends StatelessWidget {
   const MeetIcon({super.key, required this.icon, required this.tooltip, this.onPressed});
   final IconData icon;

@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'near_wire.dart';
 
@@ -48,15 +49,24 @@ class NearDown extends NearEvent {
   final String reason;
 }
 
+class NearHint extends NearEvent {
+  NearHint(this.text);
+  final String text;
+}
+
 /// One Bluetooth Low Energy link. Both phones advertise and scan. A tap makes
 /// this phone the requester. The other phone accepts or declines.
 class NearLink {
+  static final Uint8List sessionNode = Uint8List.fromList(List.generate(16, (_) => Random.secure().nextInt(256)));
+  static const _markId = 0xFFFF;
+
   final _events = StreamController<NearEvent>.broadcast();
   final _central = CentralManager();
   final _peripheral = PeripheralManager();
   final _peers = <String, NearPeer>{};
   final _subs = <StreamSubscription<dynamic>>[];
-  final _node = Uint8List.fromList(List.generate(16, (_) => Random.secure().nextInt(256)));
+  final _node = sessionNode;
+  final _mark = Uint8List.sublistView(sessionNode, 0, 4);
 
   Stream<NearEvent> get events => _events.stream;
 
@@ -73,6 +83,10 @@ class NearLink {
   bool _unsupported = false;
   String _nick = 'Luar';
   Timer? _prune;
+  Timer? _locationWatch;
+  Timer? _gone;
+  bool _heard = false;
+  Future<void> _queue = Future<void>.value();
 
   Future<void> start(String nick) async {
     _nick = nick.trim().isEmpty ? 'Luar' : nick.trim();
@@ -103,9 +117,10 @@ class NearLink {
     _arming = true;
     try {
       await _publish(_nick);
-      await _central.startDiscovery(serviceUUIDs: [luarService]);
+      await _scan();
       _started = true;
       _prune ??= Timer.periodic(const Duration(seconds: 4), (_) => _dropStale());
+      _armLocationHint();
       _emit(NearRadio(true));
     } catch (_) {
       _emit(NearRadio(false, note: 'This phone could not start Bluetooth.'));
@@ -118,28 +133,54 @@ class NearLink {
     if (_busy) return;
     _busy = true;
     _leading = true;
-    try {
-      await _central.stopDiscovery();
-      await _central.connect(peer.peripheral);
-      final mtu = await _central.requestMTU(peer.peripheral, mtu: 247);
-      if (mtu < 64) {
-        await _fail('Bluetooth on this phone cannot carry the handshake.');
+    Object? missed;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0) {
+          await _dropRemote();
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+        await _open(peer);
+        _leadFrame = helloFrame(nick, ceiling, conv, _node);
+        await send(_leadFrame!);
         return;
-      }
-      final services = await _central.discoverGATT(peer.peripheral);
-      final characteristic = _control(services);
-      if (characteristic == null) {
+      } on _NotLuar {
         await _fail('That phone is not running this Luar.');
         return;
+      } catch (error) {
+        missed = error;
       }
-      _remote = peer.peripheral;
-      _remoteChar = characteristic;
-      await _central.setCharacteristicNotifyState(peer.peripheral, characteristic, state: true);
-      _leadFrame = helloFrame(nick, ceiling, conv, _node);
-      await send(_leadFrame!);
-    } catch (_) {
-      await _fail('Luar could not open the Bluetooth link.');
     }
+    if (missed != null) await _fail('Luar could not open the Bluetooth link.');
+  }
+
+  Future<void> _open(NearPeer peer) async {
+    await _central.stopDiscovery();
+    await _central.connect(peer.peripheral);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    try {
+      final mtu = await _central.requestMTU(peer.peripheral, mtu: 247);
+      if (mtu < 64) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _central.requestMTU(peer.peripheral, mtu: 247);
+      }
+    } catch (_) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      try {
+        await _central.requestMTU(peer.peripheral, mtu: 247);
+      } catch (_) {}
+    }
+    var services = await _central.discoverGATT(peer.peripheral);
+    var characteristic = _control(services);
+    if (characteristic == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      services = await _central.discoverGATT(peer.peripheral);
+      characteristic = _control(services);
+    }
+    if (characteristic == null) throw const _NotLuar();
+    _remote = peer.peripheral;
+    _remoteChar = characteristic;
+    await _central.setCharacteristicNotifyState(peer.peripheral, characteristic, state: true);
   }
 
   Future<void> accept({required String nick, required int ceiling}) async {
@@ -160,7 +201,7 @@ class NearLink {
     }
     if (_started) {
       try {
-        await _central.startDiscovery(serviceUUIDs: [luarService]);
+        await _scan();
       } catch (_) {}
     }
   }
@@ -170,7 +211,14 @@ class NearLink {
     if (frame != null && _leading) await send(frame);
   }
 
-  Future<void> send(Uint8List bytes) async {
+  Future<void> send(Uint8List bytes) {
+    if (_closing) return Future<void>.value();
+    final pending = _queue.catchError((Object _) {}).then((_) => _write(bytes));
+    _queue = pending;
+    return pending;
+  }
+
+  Future<void> _write(Uint8List bytes) async {
     if (_closing) return;
     try {
       if (_leading && _remote != null && _remoteChar != null) {
@@ -192,6 +240,10 @@ class NearLink {
     _closing = true;
     _prune?.cancel();
     _prune = null;
+    _locationWatch?.cancel();
+    _locationWatch = null;
+    _gone?.cancel();
+    _gone = null;
     for (final sub in _subs) {
       await sub.cancel();
     }
@@ -223,6 +275,8 @@ class NearLink {
     _arming = false;
     _leadFrame = null;
     _peers.clear();
+    _heard = false;
+    _queue = Future<void>.value();
     _closing = false;
   }
 
@@ -237,64 +291,80 @@ class NearLink {
         _emit(NearRadio(false));
       }
     }));
-    _subs.add(_central.discovered.listen((event) {
-      final id = event.peripheral.uuid.toString();
-      final name = event.advertisement.name?.trim();
-      final peer = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
-      _peers[id] = peer;
-      _dropStale();
-    }));
+    _subs.add(_central.discovered.listen(_remember));
     _subs.add(_central.characteristicNotified.listen((event) {
       if (_remote == null || event.peripheral.uuid != _remote!.uuid) return;
       final message = decodeNear(event.value);
       if (message == null || message is HelloMsg) return;
+      _stay();
       _emit(NearPacket(message));
     }));
     _subs.add(_central.connectionStateChanged.listen((event) {
       if (_closing || !_leading || _remote == null) return;
-      if (event.peripheral.uuid == _remote!.uuid && event.state == ConnectionState.disconnected) {
-        unawaited(_fail('The other phone left.'));
-      }
+      if (event.peripheral.uuid == _remote!.uuid && event.state == ConnectionState.disconnected) _leaveSoon();
     }));
     _subs.add(_peripheral.characteristicWriteRequested.listen((event) async {
+      final message = decodeNear(event.request.value);
+      final gate = message is HelloMsg
+          ? classifyHello(
+              busy: _busy,
+              leading: _leading,
+              sameGuest: _guest != null && event.central.uuid == _guest!.uuid,
+              nodeOrder: compareNodes(_node, message.node),
+            )
+          : null;
+      if (gate == HelloGate.invite || gate == HelloGate.yieldToThem) {
+        _busy = true;
+        _leading = false;
+        _leadFrame = null;
+        _guest = event.central;
+        _stay();
+      }
       try {
         await _peripheral.respondWriteRequest(event.request);
       } catch (_) {}
-      final message = decodeNear(event.request.value);
-      if (message == null || _local == null) return;
+      if (message == null || _local == null || gate == HelloGate.ignore) return;
       if (message is HelloMsg) {
-        if (_busy && _leading) {
-          if (compareNodes(_node, message.node) <= 0) return;
-          _guest = event.central;
-          unawaited(_yield(message));
-          return;
-        }
-        if (_busy) {
+        if (gate == HelloGate.busy) {
           try {
             await _peripheral.notifyCharacteristic(event.central, _local!, value: busyFrame());
           } catch (_) {}
           return;
         }
-        _guest = event.central;
-        _onHello(message);
+        if (gate == HelloGate.yieldToThem) {
+          unawaited(_yield(message));
+          return;
+        }
+        unawaited(_central.stopDiscovery());
+        _emit(NearHelloEvent(message.nick, message.ceiling, message.conv));
         return;
       }
       if (_leading || _guest == null || event.central.uuid != _guest!.uuid) return;
+      _stay();
       _emit(NearPacket(message));
     }));
     _subs.add(_peripheral.connectionStateChanged.listen((event) {
       if (_closing || _leading || _guest == null) return;
-      if (event.central.uuid == _guest!.uuid && event.state == ConnectionState.disconnected) {
-        unawaited(_fail('The other phone left.'));
-      }
+      if (event.central.uuid == _guest!.uuid && event.state == ConnectionState.disconnected) _leaveSoon();
     }));
   }
 
-  void _onHello(HelloMsg hello) {
-    _busy = true;
-    _leading = false;
-    unawaited(_central.stopDiscovery());
-    _emit(NearHelloEvent(hello.nick, hello.ceiling, hello.conv));
+  void _remember(DiscoveredEventArgs event) {
+    _heard = true;
+    try {
+      _keep(event);
+    } catch (_) {}
+  }
+
+  void _keep(DiscoveredEventArgs event) {
+    final mark = _markOf(event.advertisement);
+    if (mark != null && _sameBytes(mark, _mark)) return;
+    final listed = mark != null || event.advertisement.serviceUUIDs.contains(luarService);
+    if (!listed) return;
+    final id = mark == null ? event.peripheral.uuid.toString() : _hex(mark);
+    final name = event.advertisement.name?.trim();
+    _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
+    _dropStale();
   }
 
   Future<void> _yield(HelloMsg hello) async {
@@ -328,12 +398,79 @@ class NearLink {
       includedServices: const [],
       characteristics: [_local!],
     ));
+    final mark = ManufacturerSpecificData(id: _markId, data: Uint8List.fromList(_mark));
     try {
-      await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService]));
+      await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
     } catch (_) {
-      await _peripheral.startAdvertising(Advertisement(name: 'Luar', serviceUUIDs: [luarService]));
+      try {
+        await _peripheral.startAdvertising(Advertisement(name: 'Luar', serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
+      } catch (_) {
+        await _peripheral.startAdvertising(Advertisement(serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
+      }
     }
   }
+
+  Future<void> _scan() => _central.startDiscovery();
+
+  void _armLocationHint() {
+    if (_locationWatch != null) return;
+    _locationWatch = Timer(const Duration(seconds: 4), () {
+      unawaited(_locationHint());
+    });
+  }
+
+  Future<void> _locationHint() async {
+    if (_closing || _heard || _peers.isNotEmpty) return;
+    try {
+      final status = await Permission.locationWhenInUse.serviceStatus;
+      if (_closing || _heard || _peers.isNotEmpty) return;
+      if (status == ServiceStatus.disabled) {
+        _emit(NearHint('Turn location on. This phone needs it to find nearby Luar.'));
+      }
+    } catch (_) {}
+  }
+
+  Uint8List? _markOf(Advertisement advertisement) {
+    try {
+      for (final item in advertisement.manufacturerSpecificData) {
+        if (item.id == _markId && item.data.length >= 4) return Uint8List.sublistView(item.data, 0, 4);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _dropRemote() async {
+    final remote = _remote;
+    _remote = null;
+    _remoteChar = null;
+    if (remote == null) return;
+    try {
+      await _central.disconnect(remote);
+    } catch (_) {}
+  }
+
+  void _leaveSoon() {
+    if (_gone != null) return;
+    _gone = Timer(const Duration(milliseconds: 800), () {
+      _gone = null;
+      unawaited(_fail('The other phone left.'));
+    });
+  }
+
+  void _stay() {
+    _gone?.cancel();
+    _gone = null;
+  }
+
+  bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  String _hex(List<int> bytes) => bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
 
   GATTCharacteristic? _control(List<GATTService> services) {
     for (final service in services) {
@@ -366,4 +503,8 @@ class NearLink {
   void _emit(NearEvent event) {
     if (!_events.isClosed) _events.add(event);
   }
+}
+
+class _NotLuar implements Exception {
+  const _NotLuar();
 }
