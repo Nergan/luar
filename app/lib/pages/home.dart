@@ -12,7 +12,7 @@ import '../update.dart';
 import '../widgets.dart';
 import 'chat.dart';
 import 'how.dart';
-import 'meet.dart';
+import 'near.dart';
 import 'settings.dart';
 
 class HomePage extends StatefulWidget {
@@ -23,7 +23,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _nick = TextEditingController();
   List<Map<String, dynamic>> chats = [];
   ReleaseUpdate? update;
@@ -33,12 +33,11 @@ class _HomePageState extends State<HomePage> {
   bool online = false;
   Timer? _link;
   Timer? _nickTimer;
+  Timer? _updateTimer;
   bool _probing = false;
   bool _loadingNick = true;
   late final Future<void> _nickReady;
-  int free = 0;
   int ceiling = meetingCap;
-  int chosen = 1024 * 1024;
 
   @override
   void initState() {
@@ -48,16 +47,25 @@ class _HomePageState extends State<HomePage> {
     _nickReady = _loadNick();
     _room();
     _updates();
+    _updateTimer = Timer.periodic(const Duration(seconds: 90), (_) => _updates());
+    WidgetsBinding.instance.addObserver(this);
     _probe();
     _link = Timer.periodic(const Duration(seconds: 2), (_) => _probe());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _link?.cancel();
     _nickTimer?.cancel();
+    _updateTimer?.cancel();
     _nick.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_updates());
   }
 
   void _queueNick() {
@@ -95,12 +103,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _room() async {
     final bytes = await deviceFreeBytes();
     if (!mounted) return;
-    final cap = meetingCeiling(bytes);
-    setState(() {
-      free = bytes;
-      ceiling = cap;
-      chosen = cap == 0 ? 0 : defaultMeeting(cap);
-    });
+    setState(() => ceiling = meetingCeiling(bytes));
   }
 
   Future<void> _probe() async {
@@ -159,7 +162,7 @@ class _HomePageState extends State<HomePage> {
     await _reload();
   }
 
-  Future<void> _meet(bool show) async {
+  Future<void> _meet() async {
     if (ceiling < meetingPair) {
       setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
       return;
@@ -173,12 +176,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (!await _saveNick()) return;
     if (!mounted) return;
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MeetPage(session: widget.session, size: chosen, show: show, freeBytes: free),
-      ),
-    );
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => NearPage(session: widget.session)));
     await _reload();
   }
 
@@ -239,7 +237,7 @@ class _HomePageState extends State<HomePage> {
             child: chats.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.all(24),
-                    child: Text('No chats yet. Choose how much Luarzinho to keep, then one phone shows the code and the other scans it.'),
+                    child: Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
                   )
                 : ListView.builder(
                     itemCount: chats.length,
@@ -287,28 +285,14 @@ class _HomePageState extends State<HomePage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (room) ...[
-                  Text('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.'),
-                  const SizedBox(height: 8),
-                  PadSlider(value: chosen, maxBytes: ceiling, onChanged: (value) => setState(() => chosen = value)),
-                  const SizedBox(height: 4),
-                  Text(
-                    free > 0
-                        ? 'Both phones must pick the same amount. Luar leaves some free space, and a meeting stops at 25 MB.'
-                        : 'Free space could not be read, so the slider stops at 25 MB. Both phones must pick the same amount.',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ] else
-                  const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
+                if (!room) const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(child: MeetIcon(icon: Icons.qr_code_2, tooltip: 'Show a code', onPressed: () => _meet(true))),
-                    const SizedBox(width: 12),
-                    Expanded(child: MeetIcon(icon: Icons.photo_camera_outlined, tooltip: 'Scan a code', onPressed: () => _meet(false))),
-                  ],
+                Center(
+                  child: SizedBox(
+                    width: 96,
+                    child: MeetIcon(icon: Icons.bluetooth, tooltip: 'Meet nearby', onPressed: room ? _meet : null),
+                  ),
                 ),
               ],
             ),

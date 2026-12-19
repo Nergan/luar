@@ -1,0 +1,74 @@
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:luar/format.dart';
+import 'package:luar/near_agree.dart';
+import 'package:luar/near_wire.dart';
+
+void main() {
+  test('a slide moves both ways until someone locks', () {
+    var agree = const NearAgree(size: meetingPair, maxBytes: 4 * 1024 * 1024);
+    final slid = nearSlide(agree, 2 * 1024 * 1024);
+    expect(slid.out, NearOut.size);
+    agree = slid.agree;
+    expect(agree.size, 2 * 1024 * 1024);
+    final remote = nearRemoteSize(agree, 1024 * 1024);
+    expect(remote.agree.size, 1024 * 1024);
+    final locked = nearLock(remote.agree);
+    expect(locked.out, NearOut.lock);
+    expect(nearSlide(locked.agree, meetingPair).out, NearOut.none);
+    expect(nearRemoteSize(locked.agree, 2 * 1024 * 1024).agree.size, locked.agree.size);
+  });
+
+  test('the same locked size starts the pad, and a different size lets go', () {
+    final held = nearLock(const NearAgree(size: 1024 * 1024, maxBytes: 4 * 1024 * 1024)).agree;
+    final matched = nearRemoteLock(held, 1024 * 1024);
+    expect(matched.agree.mark, NearMark.generating);
+    expect(matched.out, NearOut.none);
+    final differed = nearRemoteLock(held, 2 * 1024 * 1024);
+    expect(differed.agree.mark, NearMark.sizing);
+    expect(differed.agree.size, 2 * 1024 * 1024);
+    expect(differed.out, NearOut.unlock);
+  });
+
+  test('only the phone that was asked can accept or reject', () {
+    final asked = nearRemoteLock(const NearAgree(size: meetingPair, maxBytes: meetingPair * 4), meetingPair).agree;
+    expect(asked.mark, NearMark.theyLocked);
+    expect(nearReject(asked).out, NearOut.unlock);
+    expect(nearReject(asked).agree.mark, NearMark.sizing);
+    expect(nearAccept(asked).out, NearOut.commit);
+    expect(nearAccept(asked).agree.mark, NearMark.generating);
+    final mine = nearLock(const NearAgree(size: meetingPair, maxBytes: meetingPair * 4)).agree;
+    expect(nearAccept(mine).out, NearOut.none);
+    expect(nearReject(mine).out, NearOut.none);
+    expect(nearRemoteCommit(mine).agree.mark, NearMark.generating);
+    expect(nearRemoteCommit(asked).out, NearOut.none);
+  });
+
+  test('frames round-trip and a short one is ignored', () {
+    final conv = Uint8List.fromList(List.filled(16, 7));
+    final node = Uint8List.fromList(List.filled(16, 9));
+    final hello = decodeNear(helloFrame('Ada', 262144, conv, node));
+    expect(hello, isA<HelloMsg>());
+    final parsed = hello! as HelloMsg;
+    expect(parsed.nick, 'Ada');
+    expect(parsed.ceiling, 262144);
+    expect(parsed.conv, conv);
+    expect(parsed.node, node);
+    expect((decodeNear(sizeFrame(524288))! as SizeMsg).bytes, 524288);
+    expect((decodeNear(lockFrame(262144))! as LockMsg).bytes, 262144);
+    expect(decodeNear(unlockFrame()), isA<UnlockMsg>());
+    expect(decodeNear(commitFrame()), isA<CommitMsg>());
+    expect(decodeNear(declineFrame()), isA<DeclineMsg>());
+    expect(decodeNear(busyFrame()), isA<BusyMsg>());
+    final hash = Uint8List.fromList(List.filled(32, 3));
+    expect((decodeNear(hashFrame(hash))! as HashMsg).hash, hash);
+    expect((decodeNear(entropyFrame(hash))! as EntropyMsg).bytes, hash);
+    final accept = decodeNear(acceptFrame('Bea', 1048576))! as AcceptMsg;
+    expect(accept.nick, 'Bea');
+    expect(accept.ceiling, 1048576);
+    expect(decodeNear(Uint8List.fromList([4, 1])), isNull);
+    expect(compareNodes([1, 2], [1, 3]), lessThan(0));
+    expect(compareNodes([4], [4]), 0);
+  });
+}

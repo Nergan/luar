@@ -52,6 +52,7 @@ class _MeetPageState extends State<MeetPage> {
   int segment = 0;
   int holdMs = 280;
   double meter = 0;
+  final scanGlide = Glide();
   String notice = '';
   List<int> liveModules = const [];
   int liveWidth = 0;
@@ -73,6 +74,7 @@ class _MeetPageState extends State<MeetPage> {
   void dispose() {
     pump?.cancel();
     frames?.cancel();
+    scanGlide.stop();
     camera?.dispose();
     unawaited(widget.session.command({'op': 'cancel'}));
     widget.session.setMeeting(false);
@@ -274,11 +276,13 @@ class _MeetPageState extends State<MeetPage> {
       return;
     }
     if (look == _Look.pad) {
-      setState(() {
-        if (result.total > 0) total = result.total;
-        done = result.done;
-        symbols = result.symbols;
-        meter = recoveredFraction(done, total, symbols);
+      if (result.total > 0) total = result.total;
+      done = result.done;
+      symbols = result.symbols;
+      if (mounted) setState(() {});
+      scanGlide.aim(savedFraction(done, total), (value) {
+        if (!mounted || phase != _Phase.scan || (meter - value).abs() < 0.001) return;
+        setState(() => meter = value);
       });
       if (result.complete) {
         closing = true;
@@ -381,7 +385,7 @@ class _MeetPageState extends State<MeetPage> {
         segment = frame.segment;
         total = frame.total;
         round = frame.round;
-        meter = frame.round > 0 ? 1 : frame.part / 1000;
+        meter = 0;
       });
     } catch (_) {
       // The previous code stays up. The next tick tries again.
@@ -457,18 +461,24 @@ class _MeetPageState extends State<MeetPage> {
     };
     final pace = ((800 - holdMs) / (800 - 160)).clamp(0.0, 1.0);
     return EdgeProgress(
-      progress: meter,
+      progress: 0,
       child: Scaffold(
         backgroundColor: ink,
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Column(
               children: [
                 Expanded(
-                  child: liveWidth == 0
-                      ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
-                      : QrView(modules: liveModules, width: liveWidth),
+                  child: Center(
+                    child: SizedBox(
+                      width: 240,
+                      height: 240,
+                      child: liveWidth == 0
+                          ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
+                          : QrView(modules: liveModules, width: liveWidth),
+                    ),
+                  ),
                 ),
                 if (caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -552,9 +562,13 @@ class _MeetPageState extends State<MeetPage> {
             Positioned(
               left: 24,
               right: 24,
-              bottom: 28 + MediaQuery.paddingOf(context).bottom,
-              child: FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: lime, foregroundColor: ink),
+              bottom: 44 + MediaQuery.paddingOf(context).bottom,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: const Color(0x00000000),
+                  foregroundColor: lime,
+                  side: const BorderSide(color: lime, width: 2),
+                ),
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Cancel'),
               ),

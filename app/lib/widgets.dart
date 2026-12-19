@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -15,15 +17,17 @@ class QrView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    return ClipRRect(
-      borderRadius: luarRadius,
-      child: ColoredBox(
-        color: light,
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: AspectRatio(
-            aspectRatio: 1,
-            child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
+    return Center(
+      child: AspectRatio(
+        aspectRatio: 1,
+        child: ClipRRect(
+          borderRadius: luarRadius,
+          child: ColoredBox(
+            color: light,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
+            ),
           ),
         ),
       ),
@@ -297,8 +301,8 @@ class _EdgePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (progress <= 0 || size.width <= 20 || size.height <= 20) return;
-    const thickness = 18.0;
-    final loop = edgeLoop(size, thickness / 2, padding);
+    const thickness = 6.0;
+    final loop = roundEdgeLoop(size, thickness / 2 + 8, 28, padding);
     if (loop.computeMetrics().isEmpty) return;
     final metric = loop.computeMetrics().first;
     final walked = metric.extractPath(0, metric.length * progress);
@@ -307,13 +311,36 @@ class _EdgePainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = thickness
-        ..strokeCap = StrokeCap.butt
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
         ..color = lime,
     );
   }
 
   @override
   bool shouldRepaint(covariant _EdgePainter old) => old.progress != progress || old.padding != padding;
+}
+
+/// A rounded screen loop. It starts at the top center and walks clockwise.
+Path roundEdgeLoop(Size size, double inset, double radius, [EdgeInsets padding = EdgeInsets.zero]) {
+  final left = inset + padding.left;
+  final top = inset + padding.top;
+  final right = size.width - inset - padding.right;
+  final bottom = size.height - inset - padding.bottom;
+  final mid = size.width / 2;
+  final bend = radius.clamp(0.0, math.min((right - left) / 2, (bottom - top) / 2)).toDouble();
+  return Path()
+    ..moveTo(mid, top)
+    ..lineTo(right - bend, top)
+    ..arcToPoint(Offset(right, top + bend), radius: Radius.circular(bend))
+    ..lineTo(right, bottom - bend)
+    ..arcToPoint(Offset(right - bend, bottom), radius: Radius.circular(bend))
+    ..lineTo(left + bend, bottom)
+    ..arcToPoint(Offset(left, bottom - bend), radius: Radius.circular(bend))
+    ..lineTo(left, top + bend)
+    ..arcToPoint(Offset(left + bend, top), radius: Radius.circular(bend))
+    ..lineTo(mid, top);
 }
 
 Path edgeLoop(Size size, double inset, [EdgeInsets padding = EdgeInsets.zero]) {
@@ -464,6 +491,207 @@ Future<bool> confirmForgetChat(BuildContext context, String name) {
       ],
     ),
   ).then((yes) => yes == true);
+}
+
+/// Moves the drawn fraction toward a real one. It never runs ahead of [aim].
+class Glide {
+  double shown = 0;
+  double target = 0;
+  Timer? _timer;
+
+  void aim(double next, void Function(double shown) apply) {
+    target = next.clamp(0.0, 1.0);
+    if ((target - shown).abs() < 0.004) {
+      shown = target;
+      apply(shown);
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final gap = target - shown;
+      shown = gap.abs() < 0.008 ? target : shown + gap * 0.18;
+      apply(shown);
+      if (shown == target) {
+        _timer?.cancel();
+        _timer = null;
+      }
+    });
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+}
+
+class RoundMark extends StatelessWidget {
+  const RoundMark({super.key, required this.icon, required this.active, this.onPressed});
+  final IconData icon;
+  final bool active;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: active ? lime : const Color(0x00000000),
+      shape: const CircleBorder(side: BorderSide(color: lime, width: 2)),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(width: 84, height: 84, child: Icon(icon, color: active ? ink : lime, size: 36)),
+      ),
+    );
+  }
+}
+
+/// The meeting slider and, later, its progress. Both walk the same rounded edge.
+class BorderDial extends StatelessWidget {
+  const BorderDial({
+    super.key,
+    required this.progress,
+    required this.maxBytes,
+    required this.child,
+    this.live = false,
+    this.frame = false,
+    this.onChanged,
+  });
+  final double progress;
+  final int maxBytes;
+  final Widget child;
+  final bool live;
+  final bool frame;
+  final ValueChanged<int>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
+        final loop = roundEdgeLoop(size, 16, 36, padding);
+        final metric = loop.computeMetrics().isEmpty ? null : loop.computeMetrics().first;
+        final marks = <Widget>[];
+        if (live && metric != null && maxBytes >= meetingPair) {
+          final span = (maxBytes - meetingPair).toDouble();
+          for (final tick in padTicks(maxBytes)) {
+            if (tick < meetingPair) continue;
+            final t = span <= 0 ? 0.0 : ((tick - meetingPair) / span).clamp(0.0, 1.0);
+            final point = metric.getTangentForOffset(_along(metric.length, t))?.position;
+            if (point == null) continue;
+            marks.add(Positioned(
+              left: point.dx - 18,
+              top: point.dy - 18,
+              width: 36,
+              height: 36,
+              child: GestureDetector(
+                key: Key('mark-$tick'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onChanged == null ? null : () => onChanged!(tick),
+                child: Center(
+                  child: Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: ink,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: lime, width: 2),
+                    ),
+                  ),
+                ),
+              ),
+            ));
+          }
+        }
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            CustomPaint(painter: _DialPainter(progress, padding, frame, live), child: const SizedBox.expand()),
+            if (onChanged != null && metric != null)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onPanDown: (details) => _slide(metric, details.localPosition),
+                  onPanUpdate: (details) => _slide(metric, details.localPosition),
+                ),
+              ),
+            child,
+            ...marks,
+          ],
+        );
+      },
+    );
+  }
+
+  void _slide(ui.PathMetric metric, Offset local) {
+    final change = onChanged;
+    if (change == null || maxBytes <= meetingPair) return;
+    var best = double.infinity;
+    var chosen = 0.0;
+    const steps = 160;
+    for (var i = 0; i <= steps; i++) {
+      final t = i / steps;
+      final point = metric.getTangentForOffset(_along(metric.length, t))?.position;
+      if (point == null) continue;
+      final dist = (point - local).distance;
+      if (dist < best) {
+        best = dist;
+        chosen = t;
+      }
+    }
+    if (best > 36) return;
+    final raw = meetingPair + chosen * (maxBytes - meetingPair);
+    change(snapMeeting(raw.round(), maxBytes));
+  }
+}
+
+class _DialPainter extends CustomPainter {
+  _DialPainter(this.progress, this.padding, this.frame, this.thumb);
+  final double progress;
+  final EdgeInsets padding;
+  final bool frame;
+  final bool thumb;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 40 || size.height <= 40) return;
+    final loop = roundEdgeLoop(size, 16, 36, padding);
+    if (loop.computeMetrics().isEmpty) return;
+    final metric = loop.computeMetrics().first;
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true
+      ..color = lime;
+    if (frame) {
+      stroke.strokeWidth = 2.5;
+      canvas.drawPath(loop, stroke);
+    }
+    final clamped = progress.clamp(0.0, 1.0);
+    final end = metric.length * clamped;
+    if (end > 1) {
+      stroke.strokeWidth = frame ? 5 : 4;
+      canvas.drawPath(metric.extractPath(0, end > metric.length ? metric.length : end), stroke);
+    }
+    if (frame && thumb) {
+      final tangent = metric.getTangentForOffset(_along(metric.length, clamped));
+      if (tangent != null) {
+        canvas.drawCircle(tangent.position, 6, Paint()..color = lime..isAntiAlias = true);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DialPainter old) => old.progress != progress || old.padding != padding || old.frame != frame || old.thumb != thumb;
+}
+
+double _along(double length, double t) {
+  if (length <= 1) return 0;
+  final at = length * t.clamp(0.0, 1.0);
+  if (at <= 0) return 0;
+  if (at >= length) return length - 0.05;
+  return at;
 }
 
 class _LeftClip extends CustomClipper<Rect> {

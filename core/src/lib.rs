@@ -15,6 +15,7 @@ mod ceremony;
 mod chat;
 mod disk;
 mod ffi;
+mod near;
 mod net;
 mod proto;
 mod qr;

@@ -12,7 +12,7 @@ import '../format.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
-import 'meet.dart';
+import 'near.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.session, required this.conv, required this.name});
@@ -180,8 +180,8 @@ class _ChatPageState extends State<ChatPage> {
         title: Text(title.isEmpty ? 'In person' : title),
         actions: [
           IconButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MeetPage(session: widget.session, conv: widget.conv))),
-            icon: const Icon(Icons.qr_code_2),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv))),
+            icon: const Icon(Icons.bluetooth),
             tooltip: 'Add Luarzinho',
           ),
           IconButton(onPressed: _forget, tooltip: 'Delete chat', icon: const Icon(Icons.delete_outline)),

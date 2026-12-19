@@ -108,6 +108,13 @@ const symbolsPerSegment = 99;
 
 /// How much of the pad the scanner has gathered. Block completions win over a
 /// symbol count that finished a block early.
+/// Saved blocks only. A symbol that has not been written does not move this.
+double savedFraction(int done, int total) {
+  if (total <= 0 || done <= 0) return 0;
+  if (done >= total) return 1;
+  return done / total;
+}
+
 double recoveredFraction(int done, int total, int symbols) {
   if (total <= 0) return 0;
   final bySymbols = symbols / (total * symbolsPerSegment);

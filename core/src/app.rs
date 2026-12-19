@@ -2,6 +2,7 @@
 //! `next_qr` and `ingest_luma`, which never open the network.
 
 use crate::ceremony::{self, Produced, Receiving, Showing};
+use crate::near::NearMeet;
 use crate::chat::Chat;
 use crate::net;
 use crate::proto::{self, *};
@@ -18,6 +19,7 @@ enum Ritual {
     Idle,
     Show(Showing),
     Recv(Receiving),
+    Near(NearMeet),
 }
 
 struct Inner {
@@ -420,6 +422,9 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             inner.ritual = Ritual::Idle;
             Ok(json!({"ok": true}))
         }
+        "meet_open" => meet_open(inner, request),
+        "meet_step" => meet_step(inner),
+        "meet_commit" => meet_commit(inner, request),
         "set_hold" => {
             let Ritual::Show(show) = &mut inner.ritual else {
                 return Err("Nothing is being shown.".into());
@@ -543,23 +548,7 @@ fn finish_show(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let Ritual::Show(show) = ritual else {
         return Err("There is no screen to finish.".into());
     };
-    let value = match show.finish() {
-        Produced::New(pair) => {
-            let conv = hex::encode(pair.conv);
-            let dir = inner.root.join("chats").join(&conv);
-            Chat::create(&dir, &inner.key, 0, &pair)?;
-            let mut chat = Chat::open(&dir, &inner.key)?;
-            stamp_names(&mut chat, &peer, &ours)?;
-            json!({"ok": true, "conv": conv, "name": chat_title(&peer)})
-        }
-        Produced::Extension { conv, bytes } => {
-            let id = hex::encode(conv);
-            let mut chat = open_chat(inner, &id)?;
-            chat.append_pad(&bytes)?;
-            stamp_names(&mut chat, &peer, &ours)?;
-            json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(&peer)})
-        }
-    };
+    let value = store_produced(inner, show.finish(), 0, &peer, &ours)?;
     let mut value = value;
     value["width"] = json!(width);
     value["modules_b64"] = json!(net::base64_encode(&modules));
@@ -582,23 +571,84 @@ fn finish_receive(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let Ritual::Recv(recv) = ritual else {
         return Err("There is no camera meeting to finish.".into());
     };
-    match recv.finish()? {
+    store_produced(inner, recv.finish()?, 1, &peer, &ours)
+}
+
+fn store_produced(inner: &Inner, produced: Produced, role: u8, peer: &str, ours: &str) -> Result<Value, String> {
+    match produced {
         Produced::New(pair) => {
             let conv = hex::encode(pair.conv);
             let dir = inner.root.join("chats").join(&conv);
-            Chat::create(&dir, &inner.key, 1, &pair)?;
+            Chat::create(&dir, &inner.key, role, &pair)?;
             let mut chat = Chat::open(&dir, &inner.key)?;
-            stamp_names(&mut chat, &peer, &ours)?;
-            Ok(json!({"ok": true, "conv": conv, "name": chat_title(&peer)}))
+            stamp_names(&mut chat, peer, ours)?;
+            Ok(json!({"ok": true, "conv": conv, "name": chat_title(peer)}))
         }
         Produced::Extension { conv, bytes } => {
             let id = hex::encode(conv);
             let mut chat = open_chat(inner, &id)?;
             chat.append_pad(&bytes)?;
-            stamp_names(&mut chat, &peer, &ours)?;
-            Ok(json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(&peer)}))
+            stamp_names(&mut chat, peer, ours)?;
+            Ok(json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(peer)}))
         }
     }
+}
+
+fn entropy32(request: &Value, key: &str) -> Result<[u8; 32], String> {
+    let text = need_str(request, key)?;
+    let bytes = net::base64_decode(text)?;
+    bytes.try_into().map_err(|_| format!("{key} must be 32 bytes."))
+}
+
+fn meet_open(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let role = request.get("role").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+    let mine = entropy32(request, "mine_b64")?;
+    let peer_entropy = entropy32(request, "peer_b64")?;
+    let conv = conv_of(request)?;
+    if conv != [0u8; 16] {
+        open_chat(inner, &hex::encode(conv))?;
+    }
+    let free = request.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+    let peer = clean_nick(request.get("peer").and_then(|v| v.as_str()).unwrap_or(""))?;
+    let ours = requested_nick(inner, request)?;
+    let meet = NearMeet::open(size, role, &mine, &peer_entropy, conv, &peer, &ours, free)?;
+    let total = size;
+    inner.ritual = Ritual::Near(meet);
+    Ok(json!({"ok": true, "total": total}))
+}
+
+fn meet_step(inner: &mut Inner) -> Result<Value, String> {
+    let Ritual::Near(meet) = &mut inner.ritual else {
+        return Err("There is no Bluetooth meeting.".into());
+    };
+    let (filled, total, done) = meet.step();
+    let mut value = json!({"ok": true, "filled": filled, "total": total, "done": done});
+    if done {
+        value["hash_b64"] = json!(net::base64_encode(&meet.hash()));
+    }
+    Ok(value)
+}
+
+fn meet_commit(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let got = net::base64_decode(need_str(request, "hash_b64")?)?;
+    let (role, peer, ours) = {
+        let Ritual::Near(meet) = &inner.ritual else {
+            return Err("There is no Bluetooth meeting to save.".into());
+        };
+        if !meet.complete() {
+            return Err("The Luarzinho is not ready.".into());
+        }
+        if got.as_slice() != meet.hash() {
+            return Err("The two phones built different Luarzinho. Start again.".into());
+        }
+        (meet.role(), meet.peer().to_string(), meet.ours().to_string())
+    };
+    let ritual = std::mem::replace(&mut inner.ritual, Ritual::Idle);
+    let Ritual::Near(meet) = ritual else {
+        return Err("There is no Bluetooth meeting to save.".into());
+    };
+    store_produced(inner, meet.commit()?, role, &peer, &ours)
 }
 
 fn stamp_names(chat: &mut Chat, peer: &str, ours: &str) -> Result<(), String> {
@@ -687,6 +737,35 @@ mod tests {
         let started_at = Instant::now();
         core.submit_frame(&frame, 420, 300, 420, 1, true);
         assert!(started_at.elapsed() < Duration::from_millis(200), "submit blocked for {:?}", started_at.elapsed());
+        drop(core);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bluetooth_meeting_writes_only_after_the_same_hash() {
+        let dir = scratch("near");
+        let core = Core::open(&dir, &[4u8; 32]).unwrap();
+        let opened = core.command(&json!({
+            "op": "meet_open",
+            "size": 262144,
+            "role": 0,
+            "mine_b64": net::base64_encode(&[1u8; 32]),
+            "peer_b64": net::base64_encode(&[2u8; 32]),
+            "nick": "Ada",
+            "peer": "Bea",
+            "free": 0
+        }));
+        assert_eq!(opened.get("ok").and_then(|value| value.as_bool()), Some(true), "{opened}");
+        let step = core.command(&json!({"op": "meet_step"}));
+        assert_eq!(step.get("done").and_then(|value| value.as_bool()), Some(true), "{step}");
+        let hash = step.get("hash_b64").and_then(|value| value.as_str()).unwrap();
+        let bad = core.command(&json!({"op": "meet_commit", "hash_b64": net::base64_encode(&[9u8; 32])}));
+        assert_eq!(bad.get("ok").and_then(|value| value.as_bool()), Some(false), "{bad}");
+        let list = core.command(&json!({"op": "list"}));
+        assert!(list["chats"].as_array().unwrap().is_empty(), "{list}");
+        let saved = core.command(&json!({"op": "meet_commit", "hash_b64": hash}));
+        assert_eq!(saved.get("ok").and_then(|value| value.as_bool()), Some(true), "{saved}");
+        assert_eq!(saved.get("name").and_then(|value| value.as_str()), Some("Bea"));
         drop(core);
         let _ = fs::remove_dir_all(&dir);
     }

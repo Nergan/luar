@@ -2,13 +2,13 @@
 
 [English](README.md) · [Русский](README.ru.md)
 
-Luar is a messenger that spends a one-time pad. Two phones meet in person: one shows a code, the other reads it, and both keep the same stock of bytes, called Luarzinho. A note or a photo spends those bytes once. Before a send, the app shows how much will go.
+Luar is a messenger that spends a one-time pad. Two phones meet in person over Bluetooth. One sends a request, the other accepts, and both keep the same stock of bytes, called Luarzinho. A note or a photo spends those bytes once. Before a send, the app shows how much will go.
 
 The mailbox is a Cloudflare Worker at <https://luar.makarka7923.workers.dev>. It keeps a sealed envelope and deletes the envelope when the other phone picks the note up. The text stays on the phones.
 
 ## Meeting
 
-Both people pick the same amount. One phone shows a moving code. The other reads it. Each phone checks that it has room before the code starts. If the amounts differ, the first block stops the meeting and says so. The chat is saved on both phones only after the reader shows a check and the shower shows a saved mark. A tap by itself does not create a chat.
+One phone picks the other from the nearby list. The other accepts or declines. Both then choose the same amount on a shared slider. The smaller phone sets the ceiling, and Luar still leaves some free space. Each phone builds the pad itself, so those bytes are not sent through the air. The chat opens only after both phones compute the same mark. A request by itself does not create a chat.
 
 After that they can write notes and send photos. The composer names the cost before a note goes out. A new name rides along with the next note. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
 

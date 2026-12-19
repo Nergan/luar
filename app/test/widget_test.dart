@@ -11,8 +11,8 @@ void main() {
   testWidgets('the explanation names the pad and the mailbox', (tester) async {
     await tester.pumpWidget(MaterialApp(theme: luarTheme(), home: const HowPage()));
     expect(find.text('Two phones, one pad'), findsOneWidget);
-    expect(find.text('Shows'), findsOneWidget);
-    expect(find.text('Reads'), findsOneWidget);
+    expect(find.text('Asks'), findsOneWidget);
+    expect(find.text('Accepts'), findsOneWidget);
     await tester.scrollUntilVisible(find.textContaining('no more than a week apart'), 400);
     expect(find.textContaining('no more than a week apart'), findsOneWidget);
     expect(find.textContaining('sealed blob'), findsWidgets);
@@ -105,6 +105,9 @@ void main() {
     expect(symbolsPerSegment, 99);
     expect(meetingSeconds(256 * 1024), 173);
     expect(meetingSeconds(5 * 1024 * 1024), 2581);
+    expect(savedFraction(0, 5), 0);
+    expect(savedFraction(1, 5), closeTo(0.2, 0.001));
+    expect(savedFraction(5, 5), 1);
     expect(recoveredFraction(0, 5, 0), 0);
     expect(recoveredFraction(0, 5, 99), closeTo(0.2, 0.001));
     expect(recoveredFraction(1, 5, 10), closeTo(0.2, 0.001));
@@ -122,6 +125,45 @@ void main() {
     final end = metric.getTangentForOffset(metric.length - 1)!;
     expect(end.position.dx, closeTo(size.width / 2, 8));
     expect(end.position.dy, closeTo(7, 0.5));
+  });
+
+  test('the rounded edge starts at the top center and stays inside the corner', () {
+    const size = Size(200, 400);
+    final loop = roundEdgeLoop(size, 12, 36);
+    final metric = loop.computeMetrics().single;
+    final tangent = metric.getTangentForOffset(metric.length * 0.02)!;
+    expect(tangent.position.dx, greaterThan(size.width / 2));
+    expect(tangent.position.dy, closeTo(12, 0.5));
+    const corner = Offset(188, 12);
+    var nearest = double.infinity;
+    for (var i = 0; i <= 48; i++) {
+      final at = metric.length * i / 48;
+      final point = metric.getTangentForOffset(at <= 0 ? 0 : (at >= metric.length ? metric.length - 0.05 : at))!.position;
+      final dist = (point - corner).distance;
+      if (dist < nearest) nearest = dist;
+    }
+    expect(nearest, greaterThan(10));
+  });
+
+  testWidgets('a border mark sets the shared amount', (tester) async {
+    var chosen = 256 * 1024;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => BorderDial(
+            progress: 0,
+            maxBytes: 25 * 1024 * 1024,
+            live: true,
+            frame: true,
+            onChanged: (value) => setState(() => chosen = value),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.byKey(const Key('mark-4194304')));
+    await tester.pump();
+    expect(chosen, 4 * 1024 * 1024);
   });
 
   testWidgets('a size mark sets the slider', (tester) async {

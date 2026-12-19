@@ -15,18 +15,18 @@ class HowPage extends StatelessWidget {
           Text('Two phones, one pad', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
           SizedBox(height: 12),
           _Sketch(
-            caption: 'In person. The pad never crosses the network.',
+            caption: 'In person. Bluetooth only carries the handshake. The pad stays on the two phones.',
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _Handset('Shows'),
-                _CodeMark(),
-                _Handset('Reads'),
+                _Handset('Asks'),
+                Icon(Icons.bluetooth, color: lime, size: 28),
+                _Handset('Accepts'),
               ],
             ),
           ),
           SizedBox(height: 8),
-          Text('You meet in person. Both phones pick the same amount of Luarzinho. One phone shows a moving QR code. The other reads it. The bytes never travel through a network. The chat is saved on both phones only after each one has seen the other\'s mark.'),
+          Text('You meet in person. One phone picks the other from the nearby list and sends a request. The other accepts or declines. Both phones then choose the same amount of Luarzinho on a shared slider. Each phone builds the pad itself. The chat opens only after both phones show the same mark.'),
           SizedBox(height: 16),
           Text('Sending spends it', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           SizedBox(height: 8),
@@ -65,7 +65,7 @@ class HowPage extends StatelessWidget {
           SizedBox(height: 16),
           Divider(color: lime, thickness: 2),
           SizedBox(height: 16),
-          Text('Keep the phones close, keep the screen still, and do not photograph the QR. A photo is a copy of the pad.'),
+          Text('Keep the phones near each other. Read the name before you accept.'),
         ],
       ),
     );
@@ -112,28 +112,6 @@ class _Handset extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(caption, style: const TextStyle(fontSize: 12)),
-      ],
-    );
-  }
-}
-
-class _CodeMark extends StatelessWidget {
-  const _CodeMark();
-
-  static const _rows = ['11111', '10001', '10101', '10001', '11111'];
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        for (final row in _rows)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final cell in row.split(''))
-                Container(width: 6, height: 6, color: cell == '1' ? lime : ink),
-            ],
-          ),
       ],
     );
   }
