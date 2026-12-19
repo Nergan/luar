@@ -43,7 +43,7 @@ class HowPage extends StatelessWidget {
             ),
           ),
           SizedBox(height: 8),
-          Text('A note is hidden by XOR and sealed with a one-time tag. Those bytes are then punched out of the pad. They cannot hide a second note. The composer tells you the exact cost before you send. While a note is still on the way it says sending. Hold a note to select it. Several can be selected, and Delete removes them on both phones.'),
+          Text('A note is hidden by XOR and sealed with a one-time tag. Those bytes are then punched out of the pad. They cannot hide a second note. The stock is counted in notes, and the bar shows how much of it is left. The composer tells you the cost in notes before you send. While a note is still on the way it says sending. It says sent once the other phone has it, and seen once that phone opens the chat. Hold a note to select it. Several can be selected, and Delete removes them on both phones.'),
           SizedBox(height: 16),
           Text('Within a week of each other', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           SizedBox(height: 8),

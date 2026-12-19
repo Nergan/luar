@@ -32,6 +32,9 @@ class _NearPageState extends State<NearPage> {
   final convBytes = Uint8List(16);
   late final StreamSubscription<NearEvent> _events;
   Timer? _pulse;
+  Timer? _sizeSend;
+  int? _queuedSize;
+  DateTime _sentSize = DateTime.fromMillisecondsSinceEpoch(0);
 
   _Phase phase = _Phase.opening;
   List<NearPeer> peers = const [];
@@ -81,6 +84,7 @@ class _NearPageState extends State<NearPage> {
   @override
   void dispose() {
     _pulse?.cancel();
+    _sizeSend?.cancel();
     glide.stop();
     unawaited(_events.cancel());
     unawaited(link.stop());
@@ -232,11 +236,26 @@ class _NearPageState extends State<NearPage> {
   void _slide(int size) {
     final step = nearSlide(agree, size);
     setState(() => agree = step.agree);
-    if (step.out == NearOut.size) {
-      final frame = sizeFrame(step.agree.size);
-      repeat = frame;
-      unawaited(link.send(frame));
+    if (step.out != NearOut.size) return;
+    _queuedSize = step.agree.size;
+    final wait = 80 - DateTime.now().difference(_sentSize).inMilliseconds;
+    if (wait <= 0) {
+      _flushSize();
+      return;
     }
+    _sizeSend ??= Timer(Duration(milliseconds: wait), _flushSize);
+  }
+
+  void _flushSize() {
+    _sizeSend?.cancel();
+    _sizeSend = null;
+    final size = _queuedSize;
+    if (size == null || !mounted) return;
+    _queuedSize = null;
+    _sentSize = DateTime.now();
+    final frame = sizeFrame(size);
+    repeat = frame;
+    unawaited(link.send(frame));
   }
 
   void _lock() {
@@ -485,7 +504,7 @@ class _NearPageState extends State<NearPage> {
     return Scaffold(
       appBar: AppBar(title: Text(waiting ? 'Waiting' : 'Nearby')),
       body: waiting
-          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: Text('Waiting for $peerName to answer.', textAlign: TextAlign.center, style: const TextStyle(fontSize: 20))))
+          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: TrailingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20))))
           : phase == _Phase.radio
               ? Center(
                   child: Padding(

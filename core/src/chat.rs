@@ -88,6 +88,9 @@ struct State {
     /// Message ids removed for both phones. A late copy of one of these is not shown again.
     #[serde(default)]
     tomb: Vec<String>,
+    /// How much of the other phone's pad this phone has already told them it opened.
+    #[serde(default)]
+    saw_sent: u64,
 }
 
 pub struct Chat {
@@ -183,6 +186,40 @@ fn stored_bs(bs: u32) -> u32 {
     if bs == 0 { BLOCK } else { bs }
 }
 
+fn owned_cap(state: &State) -> u64 {
+    let bs = u64::from(stored_bs(state.bs));
+    state.blocks.iter().filter(|block| block.owner == state.role).count() as u64 * bs
+}
+
+fn note_status(state: &State, item: &Hist) -> &'static str {
+    if item.dir == 1 {
+        return "in";
+    }
+    let out = state.outbox.iter().find(|out| out.id == item.id);
+    let seen = item.sent_after > 0 && state.peer_saw >= item.sent_after;
+    let delivered = out.map(|row| row.delivered).unwrap_or(false);
+    if seen {
+        "read"
+    } else if delivered {
+        "sent"
+    } else if out.map(|row| !row.wire.is_empty() && row.relay_until > 0 && now_secs() >= row.relay_until).unwrap_or(false) {
+        "held"
+    } else {
+        // Still on this phone, or sitting in the mailbox. Not on the other phone yet.
+        "pending"
+    }
+}
+
+fn preview_status(state: &State) -> &'static str {
+    let Some(item) = state.history.iter().rev().find(|item| item.kind != KIND_SERVICE) else {
+        return "";
+    };
+    if item.dir != 0 {
+        return "";
+    }
+    note_status(state, item)
+}
+
 impl Chat {
     pub fn create(dir: &Path, key: &[u8; 32], role: u8, pair: &Pair) -> Result<Self, String> {
         Self::create_sized(dir, key, role, pair, BLOCK)
@@ -233,6 +270,7 @@ impl Chat {
             bs,
             peer_online: false,
             tomb: Vec::new(),
+            saw_sent: 0,
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -243,25 +281,31 @@ impl Chat {
         let packed = disk::read_file(&dir.join("state.bin"))?;
         let plain = disk::open_sealed(key, &packed)?;
         let state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
-        let last = state.history.last();
-        let preview = match last {
+        let shown = state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
+        let preview = match shown {
             Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
-            Some(item) if item.kind == KIND_SERVICE => String::new(),
             Some(item) => item.text.clone(),
             None => String::new(),
         };
+        let last = state.history.last();
         let bs = stored_bs(state.bs);
         let mine: u64 = {
             let reserve = state.blocks.iter().enumerate().rev().find(|(_, block)| block.owner == state.role).map(|(i, _)| i);
             state.blocks.iter().enumerate().filter(|(i, block)| block.owner == state.role && Some(*i) != reserve).map(|(_, block)| (bs - block.send_at.min(bs)) as u64).sum::<u64>()
                 + reserve.map(|i| (bs - state.blocks[i].send_at.min(bs)) as u64).unwrap_or(0)
         };
+        let unit = u64::from(cost_of(40));
+        let notes = if unit == 0 { 0 } else { mine / unit };
         Ok(json!({
             "conv": state.conv,
             "name": state.name,
             "preview": preview,
+            "preview_status": preview_status(&state),
             "left": mine,
+            "cap": owned_cap(&state),
+            "unit": unit,
+            "notes": notes,
             "unread": state.history.len().saturating_sub(state.read_upto),
             "warning": state.warning,
             "peer_online": state.peer_online,
@@ -379,7 +423,40 @@ impl Chat {
     }
 
     pub fn mark_read(&mut self) -> Result<(), String> {
-        self.state.read_upto = self.state.history.len();
+        let len = self.state.history.len();
+        if self.state.read_upto == len {
+            return Ok(());
+        }
+        self.state.read_upto = len;
+        self.save_state()
+    }
+
+    /// The cursor to tell the other phone, once this chat has been opened.
+    /// Nothing is published for notes that are still sitting in the list.
+    pub fn saw_to_publish(&self) -> Option<u64> {
+        if self.state.read_upto < self.state.history.len() {
+            return None;
+        }
+        let cursor = self.state.got_peer;
+        if self.state.saw_sent >= cursor {
+            return None;
+        }
+        Some(cursor)
+    }
+
+    pub fn mark_saw_published(&mut self, cursor: u64) -> Result<(), String> {
+        if cursor <= self.state.saw_sent {
+            return Ok(());
+        }
+        self.state.saw_sent = cursor;
+        self.save_state()
+    }
+
+    pub fn raise_peer_saw(&mut self, cursor: u64) -> Result<(), String> {
+        if cursor <= self.state.peer_saw {
+            return Ok(());
+        }
+        self.state.peer_saw = cursor;
         self.save_state()
     }
 
@@ -1000,8 +1077,9 @@ impl Chat {
     pub fn balance_json(&self) -> serde_json::Value {
         let mine = self.remaining_of(self.state.role, false);
         let media = self.remaining_of(self.state.role, true);
-        let unit = cost_of(40) as u64;
+        let unit = u64::from(cost_of(40));
         let notes = if unit == 0 { 0 } else { mine / unit };
+        let cap = owned_cap(&self.state);
         let recent: u64 = self.state.spent_days.iter().map(|(_, n)| *n as u64).sum();
         let days = self.state.spent_days.len().max(1) as u64;
         let pace = if self.state.spent_days.len() >= 2 && recent > 0 {
@@ -1012,6 +1090,8 @@ impl Chat {
         json!({
             "left": mine,
             "media_left": media,
+            "cap": cap,
+            "unit": unit,
             "notes": notes,
             "weeks": pace,
             "warning": self.state.warning,
@@ -1026,16 +1106,17 @@ impl Chat {
     }
 
     pub fn summary_json(&self) -> serde_json::Value {
-        let last = self.state.history.last();
-        let preview = match last {
+        let shown = self.state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
+        let preview = match shown {
             Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
-            Some(item) if item.kind == KIND_SERVICE => String::new(),
             Some(item) => item.text.clone(),
             None => String::new(),
         };
+        let last = self.state.history.last();
         let mut value = self.balance_json();
         value["preview"] = json!(preview);
+        value["preview_status"] = json!(preview_status(&self.state));
         value["at"] = json!(last.map(|item| item.at).unwrap_or(0));
         value
     }
@@ -1048,21 +1129,7 @@ impl Chat {
     }
 
     fn row(&self, item: &Hist) -> serde_json::Value {
-        let out = self.state.outbox.iter().find(|out| out.id == item.id);
-        let seen = item.sent_after > 0 && self.state.peer_saw >= item.sent_after;
-        let delivered = out.map(|row| row.delivered).unwrap_or(false);
-        let status = if item.dir == 1 {
-            "in"
-        } else if seen {
-            "read"
-        } else if delivered {
-            "sent"
-        } else if out.map(|row| !row.wire.is_empty() && row.relay_until > 0 && now_secs() >= row.relay_until).unwrap_or(false) {
-            "held"
-        } else {
-            // Still on this phone, or sitting in the mailbox. Not on the other phone yet.
-            "pending"
-        };
+        let status = note_status(&self.state, item);
         json!({
             "id": item.id,
             "dir": if item.dir == 0 { "out" } else { "in" },
@@ -1318,6 +1385,27 @@ mod tests {
         let status = a.messages_json(5)["messages"][0]["status"].as_str().unwrap().to_string();
         assert_eq!(status, "sent");
         a.state.peer_saw = a.state.sent_bytes;
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("read"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn opening_a_chat_is_what_marks_a_note_seen() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let sent = a.send(KIND_TEXT, b"hello").unwrap();
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        assert!(b.saw_to_publish().is_none());
+        let stock = a.balance_json();
+        assert!(stock["cap"].as_u64().unwrap() >= stock["left"].as_u64().unwrap());
+        assert!(stock["unit"].as_u64().unwrap() >= 32);
+        assert_eq!(a.summary_json()["preview_status"].as_str(), Some("pending"));
+        b.mark_read().unwrap();
+        let cursor = b.saw_to_publish().unwrap();
+        assert!(cursor > 0);
+        b.mark_saw_published(cursor).unwrap();
+        assert!(b.saw_to_publish().is_none());
+        a.raise_peer_saw(cursor).unwrap();
         assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("read"));
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -174,6 +174,7 @@ void main() {
     await tester.tap(find.byKey(const Key('mark-4194304')));
     await tester.pump();
     expect(chosen, 4 * 1024 * 1024);
+    await tester.pump(const Duration(milliseconds: 200));
   });
 
   testWidgets('a finger on the border sets the amount', (tester) async {
@@ -195,6 +196,7 @@ void main() {
     await tester.tapAt(const Offset(640, 24));
     await tester.pump();
     expect(chosen, greaterThan(256 * 1024));
+    await tester.pump(const Duration(milliseconds: 200));
   });
 
   testWidgets('a long name keeps the dot inside the title', (tester) async {

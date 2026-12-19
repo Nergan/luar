@@ -13,7 +13,6 @@ import '../online_dot.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
-import 'near.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.session, required this.conv, required this.name});
@@ -76,12 +75,18 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _refresh({bool quiet = false}) async {
     if (widget.session.meeting) return;
-    await widget.session.command({'op': 'sync'});
+    final synced = await widget.session.command({'op': 'sync', 'conv': widget.conv});
     final reply = await widget.session.command({'op': 'messages', 'conv': widget.conv});
+    if (reply['ok'] == true) {
+      await widget.session.command({'op': 'read', 'conv': widget.conv});
+    }
     if (!mounted || reply['ok'] != true) {
-      if (!quiet && mounted && reply['error'] != null) setState(() => error = '${reply['error']}');
+      if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.') {
+        setState(() => error = '${reply['error']}');
+      }
       return;
     }
+    final syncError = synced['ok'] == true ? '' : '${synced['error'] ?? ''}';
     final raw = reply['messages'];
     setState(() {
       messages = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
@@ -91,7 +96,7 @@ class _ChatPageState extends State<ChatPage> {
       loaded = balance.containsKey('left');
       selected.removeWhere((id) => !messages.any((item) => item['id'] == id));
       if (selected.isEmpty) picking = false;
-      error = '';
+      error = syncError == 'Luar is still opening.' ? '' : syncError;
     });
   }
 
@@ -134,14 +139,15 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (!mounted) return;
     final costBytes = (preview['cost'] as num).toInt();
+    final weight = notesLabel(noteUnits(costBytes, unitOf(balance)));
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Send this photo?'),
         content: Text(
           preview['rename'] == true
-              ? 'It will spend ${bytesLabel(costBytes)} of Luarzinho, including your new name. The last block stays reserved for text.'
-              : 'It will spend ${bytesLabel(costBytes)} of Luarzinho. The last block stays reserved for text.',
+              ? 'It will spend $weight, including your new name. The last block stays reserved for text.'
+              : 'It will spend $weight. The last block stays reserved for text.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
@@ -204,18 +210,6 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
-  Future<void> _forget() async {
-    if (!await confirmForgetChat(context, title)) return;
-    if (!mounted) return;
-    final reply = await widget.session.command({'op': 'delete', 'conv': widget.conv});
-    if (!mounted) return;
-    if (reply['ok'] != true) {
-      setState(() => error = '${reply['error'] ?? 'This chat could not be deleted.'}');
-      return;
-    }
-    Navigator.pop(context);
-  }
-
   Future<File?> _media(String id) async {
     final dir = await getTemporaryDirectory();
     final dest = '${dir.path}/$id.img';
@@ -229,6 +223,7 @@ class _ChatPageState extends State<ChatPage> {
     final nudge = balance['gift_nudge'] == true;
     final who = title.isEmpty ? 'In person' : title;
     final emptyPad = loaded && ((balance['left'] as num?)?.toInt() ?? 0) == 0 && messages.every((item) => item['kind'] == 'service');
+    final unit = unitOf(balance);
     return Scaffold(
       appBar: AppBar(
         title: picking
@@ -245,14 +240,10 @@ class _ChatPageState extends State<ChatPage> {
                 IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: 'Cancel', icon: const Icon(Icons.close)),
                 IconButton(onPressed: _dropSelected, tooltip: 'Delete notes', icon: const Icon(Icons.delete_outline)),
               ]
-            : [
-                IconButton(
-                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv))),
-                  icon: const Icon(Icons.bluetooth),
-                  tooltip: 'Add Luarzinho',
-                ),
-                IconButton(onPressed: _forget, tooltip: 'Delete chat', icon: const Icon(Icons.delete_outline)),
-              ],
+            : null,
+        bottom: loaded
+            ? PreferredSize(preferredSize: const Size.fromHeight(44), child: BalanceBar(balance: balance))
+            : null,
       ),
       body: Column(
         children: [
@@ -262,9 +253,7 @@ class _ChatPageState extends State<ChatPage> {
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text('This chat has no Luarzinho yet. Meet again and add some.'),
-            )
-          else
-            BalanceBar(balance: balance),
+            ),
           if ('${balance['warning'] ?? ''}'.isNotEmpty)
             Container(
               width: double.infinity,
@@ -298,6 +287,7 @@ class _ChatPageState extends State<ChatPage> {
                 return _Bubble(
                   message: message,
                   media: _media,
+                  unit: unit,
                   picked: selected.contains(id),
                   onPress: picking ? () => _toggle(id) : null,
                   onHold: () => _toggle(id),
@@ -312,7 +302,7 @@ class _ChatPageState extends State<ChatPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (cost != null)
-                  Text(rename ? 'This note spends ${bytesLabel(cost!)} and tells them your new name.' : 'This note spends ${bytesLabel(cost!)}'),
+                  Text(rename ? 'This note spends ${notesLabel(noteUnits(cost!, unit))} and tells them your new name.' : 'This note spends ${notesLabel(noteUnits(cost!, unit))}.'),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -331,25 +321,27 @@ class _ChatPageState extends State<ChatPage> {
   }
 }
 
-String _statusLabel(String status) {
+Widget _statusMark(String status, Color color) {
+  final style = TextStyle(color: color, fontSize: 11);
   switch (status) {
     case 'pending':
-      return 'sending';
+      return TrailingDots(text: 'sending', style: style, align: TextAlign.left);
     case 'sent':
-      return 'sent';
+      return Text('sent', style: style);
     case 'held':
-      return 'on this phone';
+      return Text('on this phone', style: style);
     case 'read':
-      return 'seen';
+      return Text('seen', style: style);
     default:
-      return '';
+      return const SizedBox.shrink();
   }
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.media, required this.picked, this.onPress, this.onHold});
+  const _Bubble({required this.message, required this.media, required this.unit, required this.picked, this.onPress, this.onHold});
   final Map<String, dynamic> message;
   final Future<File?> Function(String id) media;
+  final int unit;
   final bool picked;
   final VoidCallback? onPress;
   final VoidCallback? onHold;
@@ -394,7 +386,9 @@ class _Bubble extends StatelessWidget {
                 ),
                 if (kind != 'sticker' && kind != 'image') Text(text),
                 const SizedBox(height: 4),
-                Text(_statusLabel(status), style: TextStyle(color: foreground, fontSize: 11)),
+                if (noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
+                  Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
+                if (mine) _statusMark(status, foreground),
               ],
             ),
           ),

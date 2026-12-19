@@ -369,7 +369,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 sync_all(inner)
             } else {
                 let mut chat = open_chat(inner, conv)?;
-                net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(8))
+                net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12))
             }
         }
         "health" => {
@@ -534,7 +534,7 @@ fn sync_all(inner: &Inner) -> Result<Value, String> {
     for row in list_chats(inner)? {
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
         let mut chat = open_chat(inner, conv)?;
-        match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(8)) {
+        match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12)) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);

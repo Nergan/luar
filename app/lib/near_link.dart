@@ -6,6 +6,7 @@ import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'near_wire.dart';
+import 'update.dart';
 
 final luarService = UUID.fromString('6c756172-0000-4000-8000-000000000001');
 final luarControl = UUID.fromString('6c756172-0000-4000-8000-000000000002');
@@ -87,6 +88,8 @@ class NearLink {
   Timer? _gone;
   bool _heard = false;
   Future<void> _queue = Future<void>.value();
+  Uint8List? _latestSize;
+  bool _drainingSize = false;
 
   Future<void> start(String nick) async {
     _nick = nick.trim().isEmpty ? 'Luar' : nick.trim();
@@ -116,6 +119,7 @@ class NearLink {
     }
     _arming = true;
     try {
+      await _prepareLocation();
       await _publish(_nick);
       await _scan();
       _started = true;
@@ -213,9 +217,33 @@ class NearLink {
 
   Future<void> send(Uint8List bytes) {
     if (_closing) return Future<void>.value();
+    if (bytes.isNotEmpty && bytes[0] == 4) {
+      _latestSize = Uint8List.fromList(bytes);
+      if (_drainingSize) return Future<void>.value();
+      _drainingSize = true;
+      final pending = _queue.catchError((Object _) {}).then((_) => _drainSizes());
+      _queue = pending;
+      return pending;
+    }
     final pending = _queue.catchError((Object _) {}).then((_) => _write(bytes));
     _queue = pending;
     return pending;
+  }
+
+  Future<void> _drainSizes() async {
+    try {
+      while (_latestSize != null && !_closing) {
+        final next = _latestSize!;
+        _latestSize = null;
+        await _write(next);
+      }
+    } finally {
+      _drainingSize = false;
+      final pending = _latestSize;
+      if (pending != null && !_closing) {
+        unawaited(send(pending));
+      }
+    }
   }
 
   Future<void> _write(Uint8List bytes) async {
@@ -277,6 +305,8 @@ class NearLink {
     _peers.clear();
     _heard = false;
     _queue = Future<void>.value();
+    _latestSize = null;
+    _drainingSize = false;
     _closing = false;
   }
 
@@ -419,14 +449,31 @@ class NearLink {
     });
   }
 
+  Future<void> _prepareLocation() async {
+    if (!await _needsLocation()) return;
+    final asked = await Permission.locationWhenInUse.request();
+    await _sayLocation(asked);
+  }
+
+  Future<bool> _needsLocation() async {
+    final sdk = await androidSdk();
+    return sdk > 0 && sdk <= 30;
+  }
+
+  Future<void> _sayLocation(PermissionStatus asked) async {
+    final service = await Permission.locationWhenInUse.serviceStatus;
+    if (asked.isGranted && service != ServiceStatus.disabled) return;
+    _emit(NearHint(
+      'Bluetooth finds the other phone. On this Android version that search also needs location permission, because the system hides nearby devices until location is allowed. Luar does not read where you are. Allow location, and leave it on.',
+    ));
+  }
+
   Future<void> _locationHint() async {
     if (_closing || _heard || _peers.isNotEmpty) return;
     try {
-      final status = await Permission.locationWhenInUse.serviceStatus;
+      if (!await _needsLocation()) return;
       if (_closing || _heard || _peers.isNotEmpty) return;
-      if (status == ServiceStatus.disabled) {
-        _emit(NearHint('Turn location on. This phone needs it to find nearby Luar.'));
-      }
+      await _sayLocation(await Permission.locationWhenInUse.status);
     } catch (_) {}
   }
 

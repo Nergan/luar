@@ -2,6 +2,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luar/format.dart';
 
 void main() {
+  test('a stock is counted in notes', () {
+    expect(noteUnits(1, 160), 1);
+    expect(noteUnits(160, 160), 1);
+    expect(noteUnits(161, 160), 2);
+    expect(notesLabel(1), '1 note');
+    expect(notesLabel(3), '3 notes');
+    expect(stockLabel({'notes': 4}), '4 notes left');
+    expect(stockFill({'left': 50, 'cap': 200}), 0.25);
+    expect(stockFill({'left': 0, 'cap': 200}), 0);
+  });
+
   test('byte labels stay readable', () {
     expect(bytesLabel(96), '96 B');
     expect(bytesLabel(128 * 1024), '128 KB');

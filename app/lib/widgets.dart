@@ -77,16 +77,33 @@ class _QrPainter extends CustomPainter {
 }
 
 class BalanceBar extends StatelessWidget {
-  const BalanceBar({super.key, required this.balance});
+  const BalanceBar({super.key, required this.balance, this.dense = false});
   final Map<String, dynamic> balance;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
-      child: Text(paceLabel(balance), style: const TextStyle(fontSize: 13)),
+    final fill = stockFill(balance);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(dense ? 0 : 16, dense ? 6 : 0, dense ? 0 : 16, dense ? 0 : 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            height: 8,
+            width: double.infinity,
+            decoration: BoxDecoration(color: ink, border: Border.all(color: lime)),
+            child: fill <= 0
+                ? null
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(widthFactor: fill, heightFactor: 1, child: const ColoredBox(color: lime)),
+                  ),
+          ),
+          const SizedBox(height: 4),
+          Text(stockLabel(balance), style: const TextStyle(fontSize: 12)),
+        ],
+      ),
     );
   }
 }
@@ -415,9 +432,10 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
 
 /// [text] with a dot count that walks from one to three.
 class TrailingDots extends StatefulWidget {
-  const TrailingDots({super.key, required this.text, this.style});
+  const TrailingDots({super.key, required this.text, this.style, this.align = TextAlign.center});
   final String text;
   final TextStyle? style;
+  final TextAlign align;
 
   @override
   State<TrailingDots> createState() => _TrailingDotsState();
@@ -444,7 +462,7 @@ class _TrailingDotsState extends State<TrailingDots> {
 
   @override
   Widget build(BuildContext context) {
-    return Text('${widget.text}${'.' * _count}', textAlign: TextAlign.center, style: widget.style);
+    return Text('${widget.text}${'.' * _count}', textAlign: widget.align, style: widget.style);
   }
 }
 
@@ -583,7 +601,7 @@ class RoundMark extends StatelessWidget {
 }
 
 /// The meeting slider and, later, its progress. Both walk the same rounded edge.
-class BorderDial extends StatelessWidget {
+class BorderDial extends StatefulWidget {
   const BorderDial({
     super.key,
     required this.progress,
@@ -601,8 +619,77 @@ class BorderDial extends StatelessWidget {
   final ValueChanged<int>? onChanged;
 
   @override
+  State<BorderDial> createState() => _BorderDialState();
+}
+
+class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateMixin {
+  late final AnimationController _ease;
+  double _from = 0;
+  double _to = 0;
+  double? _finger;
+
+  @override
+  void initState() {
+    super.initState();
+    _to = widget.progress;
+    _from = _to;
+    _ease = AnimationController(vsync: this, duration: const Duration(milliseconds: 140))..addListener(_painted);
+  }
+
+  @override
+  void didUpdateWidget(BorderDial old) {
+    super.didUpdateWidget(old);
+    if (!widget.live || _finger != null || widget.progress == _to) return;
+    final next = widget.progress;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _finger != null) return;
+      setState(() {
+        _from = _shown;
+        _to = next;
+      });
+      _ease.forward(from: 0);
+    });
+  }
+
+  @override
+  void dispose() {
+    _ease.removeListener(_painted);
+    _ease.dispose();
+    super.dispose();
+  }
+
+  void _painted() {
+    if (mounted) setState(() {});
+  }
+
+  double get _shown {
+    if (!widget.live) return widget.progress.clamp(0.0, 1.0);
+    final finger = _finger;
+    if (finger != null) return finger.clamp(0.0, 1.0);
+    final t = Curves.easeOut.transform(_ease.value);
+    return (_from + (_to - _from) * t).clamp(0.0, 1.0);
+  }
+
+  void _drag(double fraction) {
+    setState(() => _finger = fraction);
+  }
+
+  void _release() {
+    final at = _finger ?? _shown;
+    setState(() {
+      _finger = null;
+      _from = at;
+      _to = widget.progress;
+    });
+    _ease.forward(from: 0);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
+    final live = widget.live;
+    final maxBytes = widget.maxBytes;
+    final onChanged = widget.onChanged;
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = Size(constraints.maxWidth, constraints.maxHeight);
@@ -624,7 +711,7 @@ class BorderDial extends StatelessWidget {
               child: GestureDetector(
                 key: Key('mark-$tick'),
                 behavior: HitTestBehavior.opaque,
-                onTap: onChanged == null ? null : () => onChanged!(tick),
+                onTap: onChanged == null ? null : () => onChanged(tick),
                 child: Center(
                   child: Container(
                     width: 10,
@@ -643,9 +730,9 @@ class BorderDial extends StatelessWidget {
         return Stack(
           fit: StackFit.expand,
           children: [
-            CustomPaint(painter: _DialPainter(progress, padding, live && frame), child: const SizedBox.expand()),
-            child,
-            if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, onChanged: onChanged!),
+            CustomPaint(painter: _DialPainter(_shown, padding, live && widget.frame), child: const SizedBox.expand()),
+            widget.child,
+            if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, onChanged: onChanged, onFraction: _drag, onRelease: _release),
             ...marks,
           ],
         );
@@ -712,29 +799,36 @@ class _DialPainter extends CustomPainter {
 
 /// A finger on the rounded edge. The center of the screen is left for the buttons.
 class _EdgeSlide extends LeafRenderObjectWidget {
-  const _EdgeSlide({required this.padding, required this.maxBytes, required this.onChanged});
+  const _EdgeSlide({required this.padding, required this.maxBytes, required this.onChanged, required this.onFraction, required this.onRelease});
   final EdgeInsets padding;
   final int maxBytes;
   final ValueChanged<int> onChanged;
+  final ValueChanged<double> onFraction;
+  final VoidCallback onRelease;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _EdgeSlideBox(padding, maxBytes, onChanged);
+  RenderObject createRenderObject(BuildContext context) => _EdgeSlideBox(padding, maxBytes, onChanged, onFraction, onRelease);
 
   @override
   void updateRenderObject(BuildContext context, _EdgeSlideBox renderObject) {
     renderObject
       ..padding = padding
       ..maxBytes = maxBytes
-      ..onChanged = onChanged;
+      ..onChanged = onChanged
+      ..onFraction = onFraction
+      ..onRelease = onRelease;
   }
 }
 
 class _EdgeSlideBox extends RenderBox {
-  _EdgeSlideBox(this._padding, this._maxBytes, this._onChanged);
+  _EdgeSlideBox(this._padding, this._maxBytes, this._onChanged, this._onFraction, this._onRelease);
   EdgeInsets _padding;
   int _maxBytes;
   ValueChanged<int> _onChanged;
+  ValueChanged<double> _onFraction;
+  VoidCallback _onRelease;
   ui.PathMetric? _metric;
+  int? _reported;
 
   set padding(EdgeInsets value) {
     if (_padding == value) return;
@@ -748,6 +842,14 @@ class _EdgeSlideBox extends RenderBox {
 
   set onChanged(ValueChanged<int> value) {
     _onChanged = value;
+  }
+
+  set onFraction(ValueChanged<double> value) {
+    _onFraction = value;
+  }
+
+  set onRelease(VoidCallback value) {
+    _onRelease = value;
   }
 
   @override
@@ -779,7 +881,9 @@ class _EdgeSlideBox extends RenderBox {
 
   @override
   void handleEvent(PointerEvent event, BoxHitTestEntry entry) {
+    if (event is PointerDownEvent) _reported = null;
     if (event is PointerDownEvent || event is PointerMoveEvent) _pick(event.localPosition);
+    if (event is PointerUpEvent || event is PointerCancelEvent) _onRelease();
   }
 
   void _pick(Offset local) {
@@ -799,8 +903,12 @@ class _EdgeSlideBox extends RenderBox {
       }
     }
     if (best > 64) return;
+    _onFraction(chosen);
     final raw = meetingPair + chosen * (_maxBytes - meetingPair);
-    _onChanged(snapMeeting(raw.round(), _maxBytes));
+    final snapped = snapMeeting(raw.round(), _maxBytes);
+    if (snapped == _reported) return;
+    _reported = snapped;
+    _onChanged(snapped);
   }
 }
 
@@ -883,14 +991,20 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
     const style = TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final limit = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
-        final slot = (limit - 18).clamp(0.0, limit);
+        final limit = constraints.maxWidth;
+        final bounded = limit.isFinite && limit > 0;
+        final slot = bounded ? (limit - 18).clamp(0.0, limit) : double.infinity;
         final sample = widget.controller.text.isEmpty ? 'Your name' : widget.controller.text;
-        final painter = TextPainter(text: TextSpan(text: sample, style: style), maxLines: 1, textDirection: Directionality.of(context))..layout();
+        final painter = TextPainter(
+          text: TextSpan(text: sample, style: style),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+          textDirection: Directionality.of(context),
+        )..layout(maxWidth: double.infinity);
         final textWidth = painter.width;
         painter.dispose();
-        final overflow = textWidth > slot && slot > 0;
-        final fieldWidth = overflow ? slot : textWidth.clamp(0.0, slot);
+        final overflow = bounded && textWidth + 2 > slot;
+        final fieldWidth = overflow ? slot : textWidth + 2;
         final editing = _editing;
         final shouldRun = overflow && !editing;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -906,8 +1020,8 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(
-              width: editing ? slot : fieldWidth,
-              height: 28,
+              width: editing && bounded ? slot : fieldWidth,
+              height: 32,
               child: editing
                   ? TextField(
                       focusNode: _focus,
@@ -936,7 +1050,7 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
                             if (resting) {
                               return Align(
                                 alignment: Alignment.centerLeft,
-                                child: Text(sample, style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                child: Text(sample, style: style, maxLines: 1, overflow: overflow ? TextOverflow.ellipsis : TextOverflow.clip),
                               );
                             }
                             return Align(

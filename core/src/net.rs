@@ -21,28 +21,50 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
     let mut sent = 0;
     let (out_box, out_token) = chat.outbox_token()?;
     let (in_box, in_token) = chat.inbox_token()?;
-    if deadline_passed(deadline) {
-        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
+    // Receipts and the notes waiting to leave go out before presence.
+    // A slow presence check used to eat the whole budget, so a note stayed on "sending".
+    if !deadline_passed(deadline) {
+        let receipts = list_receipts(agent, server, &out_box, &out_token)?;
+        chat.settle_outbox(&receipts)?;
+        if !receipts.is_empty() {
+            forget_receipts(agent, server, &out_box, &out_token, &receipts)?;
+        }
     }
-    stamp_presence(agent, server, &out_box, &out_token)?;
-    let (fresh, online) = presence_of(agent, server, &in_box, &in_token)?;
-    chat.set_peer_online(online)?;
-    if deadline_passed(deadline) {
-        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
-    }
-    let receipts = list_receipts(agent, server, &out_box, &out_token)?;
-    chat.settle_outbox(&receipts)?;
-    if !receipts.is_empty() {
-        forget_receipts(agent, server, &out_box, &out_token, &receipts)?;
+    if !deadline_passed(deadline) {
+        if let Some(cursor) = chat.saw_to_publish() {
+            if post_saw(agent, server, &in_box, &in_token, cursor)? {
+                chat.mark_saw_published(cursor)?;
+            }
+        }
+        if let Some(cursor) = get_saw(agent, server, &out_box, &out_token)? {
+            chat.raise_peer_saw(cursor)?;
+        }
     }
     let now = now_secs();
-    for (id, wire) in chat.due_uploads(now, fresh) {
+    for (id, wire) in chat.due_uploads(now, false) {
         if deadline_passed(deadline) {
             return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
         }
         let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
         chat.mark_on_relay(&id, seq, until)?;
         sent += 1;
+    }
+    let mut fresh = false;
+    if !deadline_passed(deadline) {
+        stamp_presence(agent, server, &out_box, &out_token)?;
+        let (is_fresh, online) = presence_of(agent, server, &in_box, &in_token)?;
+        fresh = is_fresh;
+        chat.set_peer_online(online)?;
+    }
+    if fresh && !deadline_passed(deadline) {
+        for (id, wire) in chat.due_uploads(now_secs(), true) {
+            if deadline_passed(deadline) {
+                break;
+            }
+            let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
+            chat.mark_on_relay(&id, seq, until)?;
+            sent += 1;
+        }
     }
     if deadline_passed(deadline) {
         return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
@@ -148,6 +170,34 @@ fn now_ms() -> u64 {
 
 fn deadline_passed(deadline: Instant) -> bool {
     Instant::now() >= deadline
+}
+
+fn post_saw(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], cursor: u64) -> Result<bool, String> {
+    let url = format!("{server}/v1/mailboxes/{}/saw", hex::encode(mailbox));
+    match agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", hex::encode(token)))
+        .send_json(json!({"cursor": cursor}))
+    {
+        Ok(response) => {
+            let _ = response.into_string().unwrap_or_default();
+            Ok(true)
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+fn get_saw(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<Option<u64>, String> {
+    let url = format!("{server}/v1/mailboxes/{}/saw", hex::encode(mailbox));
+    match agent.get(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).call() {
+        Ok(response) => {
+            let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
+            Ok(Some(parsed.get("cursor").and_then(|v| v.as_u64()).unwrap_or(0)))
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(err) => Err(http_err(err)),
+    }
 }
 
 fn list_receipts(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<Vec<String>, String> {

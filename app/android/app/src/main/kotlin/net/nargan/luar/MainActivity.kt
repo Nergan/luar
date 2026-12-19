@@ -57,6 +57,10 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "net.nargan.luar/install")
             .setMethodCallHandler { call, result ->
+                if (call.method == "sdk") {
+                    result.success(Build.VERSION.SDK_INT)
+                    return@setMethodCallHandler
+                }
                 if (call.method == "freeBytes") {
                     val stat = android.os.StatFs(applicationContext.filesDir.absolutePath)
                     result.success(stat.availableBytes)

@@ -81,16 +81,34 @@ String _amount(double value, String unit) {
   return "$text $unit";
 }
 
-String paceLabel(Map<String, dynamic> balance) {
-  final left = (balance["left"] as num?)?.toInt() ?? 0;
-  final notes = (balance["notes"] as num?)?.toInt() ?? 0;
-  final weeks = balance["weeks"];
-  final base = "${bytesLabel(left)} left · about $notes short notes";
-  if (weeks is num && weeks > 0 && weeks < 520) {
-    return "$base · at your pace ≈ ${weeks.round()} weeks";
-  }
-  return base;
+int unitOf(Map<String, dynamic> balance) {
+  final unit = (balance["unit"] as num?)?.toInt() ?? 160;
+  return unit > 0 ? unit : 160;
 }
+
+/// Whole notes a body costs. A short note is one, and a longer one rounds up.
+int noteUnits(int bytes, int unit) {
+  if (bytes <= 0 || unit <= 0) return 0;
+  return (bytes + unit - 1) ~/ unit;
+}
+
+String notesLabel(int count) => count == 1 ? "1 note" : "$count notes";
+
+String stockLabel(Map<String, dynamic> balance) {
+  final notes = (balance["notes"] as num?)?.toInt() ?? noteUnits((balance["left"] as num?)?.toInt() ?? 0, unitOf(balance));
+  return "${notesLabel(notes < 0 ? 0 : notes)} left";
+}
+
+/// How full the bar is. One means this side still has every byte it was given.
+double stockFill(Map<String, dynamic> balance) {
+  final left = (balance["left"] as num?)?.toInt() ?? 0;
+  final cap = (balance["cap"] as num?)?.toInt() ?? 0;
+  if (cap <= 0 || left <= 0) return 0;
+  if (left >= cap) return 1;
+  return left / cap;
+}
+
+String paceLabel(Map<String, dynamic> balance) => stockLabel(balance);
 
 String meetingTime(int seconds) {
   if (seconds < 90) return "about a minute";

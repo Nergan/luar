@@ -84,6 +84,16 @@ Future<void> closeThisWindow() async {
   } catch (_) {}
 }
 
+Future<int> androidSdk() async {
+  if (!Platform.isAndroid) return 0;
+  try {
+    final value = await _install.invokeMethod<int>('sdk');
+    return value ?? 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 Future<int> deviceFreeBytes() async {
   if (!Platform.isAndroid) return 0;
   try {

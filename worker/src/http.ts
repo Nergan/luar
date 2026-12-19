@@ -35,6 +35,10 @@ export async function handle(request: Request, store: Store, powBits: number): P
       if (request.method === "GET") return receipts(request, store, id);
       if (request.method === "POST") return forget(request, store, id);
     }
+    if (parts[3] === "saw" && parts.length === 4) {
+      if (request.method === "POST") return setSaw(request, store, id);
+      if (request.method === "GET") return getSaw(request, store, id);
+    }
     return json({ error: "not_found" }, 404);
   } finally {
     /* The caller closes the store. */
@@ -93,6 +97,26 @@ async function presence(request: Request, store: Store, id: string): Promise<Res
   const result = await store.presence(id, token);
   if (result === "auth") return json({ error: "auth" }, 401);
   return json(result, 200);
+}
+
+async function setSaw(request: Request, store: Store, id: string): Promise<Response> {
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const body = await readJson(request);
+  const cursor = Number(body?.cursor);
+  if (!Number.isFinite(cursor) || cursor < 0 || cursor > Number.MAX_SAFE_INTEGER) return json({ error: "size" }, 400);
+  const result = await store.setSaw(id, token, cursor);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json({ ok: true }, 200);
+}
+
+async function getSaw(request: Request, store: Store, id: string): Promise<Response> {
+  if (!(await store.allow(`get:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
+  const token = bearer(request);
+  if (!token) return json({ error: "auth" }, 401);
+  const result = await store.getSaw(id, token);
+  if (result === "auth") return json({ error: "auth" }, 401);
+  return json({ cursor: result }, 200);
 }
 
 async function receipts(request: Request, store: Store, id: string): Promise<Response> {

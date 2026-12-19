@@ -139,7 +139,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       chats = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
-      if (reply['ok'] == false) error = '${reply['error']}';
+      if (reply['ok'] == false) {
+        final message = '${reply['error'] ?? ''}';
+        error = message == 'Luar is still opening.' ? '' : message;
+      } else {
+        error = '';
+      }
     });
   }
 
@@ -240,7 +245,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       final chat = chats[index];
                       final name = '${chat['name']}';
                       final preview = '${chat['preview']}';
-                      final left = (chat['left'] as num?)?.toInt() ?? 0;
+                      final status = '${chat['preview_status'] ?? ''}';
                       return Container(
                         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
                         child: Row(
@@ -271,9 +276,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         ],
                                       ),
                                       const SizedBox(height: 4),
-                                      Text(preview.isEmpty ? 'No notes yet' : preview),
+                                      _ChatPreview(status: status, preview: preview),
                                       const SizedBox(height: 4),
-                                      Text(bytesLabel(left), style: const TextStyle(fontSize: 12)),
+                                      BalanceBar(balance: chat, dense: true),
                                     ],
                                   ),
                                 ),
@@ -311,5 +316,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ],
       ),
     );
+  }
+}
+
+class _ChatPreview extends StatelessWidget {
+  const _ChatPreview({required this.status, required this.preview});
+  final String status;
+  final String preview;
+
+  @override
+  Widget build(BuildContext context) {
+    if (status == 'pending') {
+      return Row(
+        children: [
+          const TrailingDots(text: 'sending', style: TextStyle(fontSize: 14), align: TextAlign.left),
+          if (preview.isNotEmpty) Flexible(child: Text('  $preview', maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ],
+      );
+    }
+    final word = switch (status) {
+      'sent' => 'sent',
+      'read' => 'seen',
+      'held' => 'on this phone',
+      _ => '',
+    };
+    final text = preview.isEmpty ? 'No notes yet' : preview;
+    return Text(word.isEmpty ? text : '$word · $text', maxLines: 1, overflow: TextOverflow.ellipsis);
   }
 }

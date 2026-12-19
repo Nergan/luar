@@ -28,6 +28,8 @@ export interface Store {
   presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean; seen_at: number } | "auth">;
   receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth">;
   forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth">;
+  setSaw(mailbox: string, readToken: Uint8Array, cursor: number): Promise<"ok" | "auth">;
+  getSaw(mailbox: string, writeToken: Uint8Array): Promise<number | "auth">;
   allow(key: string, limit: number, windowMs: number): Promise<boolean>;
   close(): Promise<void>;
 }
@@ -48,6 +50,7 @@ interface MemBox {
   rows: Map<number, MemRow>;
   byDigest: Map<string, number>;
   receipts: Map<string, number>;
+  saw: number;
 }
 
 export class MemoryStore implements Store {
@@ -69,6 +72,7 @@ export class MemoryStore implements Store {
       rows: new Map(),
       byDigest: new Map(),
       receipts: new Map(),
+      saw: 0,
     });
     return "created";
   }
@@ -155,6 +159,19 @@ export class MemoryStore implements Store {
     return "ok";
   }
 
+  async setSaw(mailbox: string, readToken: Uint8Array, cursor: number): Promise<"ok" | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
+    if (Number.isFinite(cursor) && cursor > box.saw) box.saw = Math.floor(cursor);
+    return "ok";
+  }
+
+  async getSaw(mailbox: string, writeToken: Uint8Array): Promise<number | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    return box.saw;
+  }
+
   async allow(key: string, limit: number, windowMs: number): Promise<boolean> {
     const now = Date.now();
     const row = this.limits.get(key);
@@ -216,6 +233,7 @@ interface MailboxDoc {
   used: number;
   createdAt?: Date;
   seenAt?: Date;
+  saw?: number;
 }
 
 interface ReceiptDoc {
@@ -469,6 +487,22 @@ export class MongoStore implements Store {
       await db.collection<ReceiptDoc>("receipts").deleteMany({ mailboxId: mailbox, digest: { $in: ids } });
     }
     return "ok";
+  }
+
+  async setSaw(mailbox: string, readToken: Uint8Array, cursor: number): Promise<"ok" | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
+    const next = Number.isFinite(cursor) && cursor > 0 ? Math.floor(cursor) : 0;
+    await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $max: { saw: next } });
+    return "ok";
+  }
+
+  async getSaw(mailbox: string, writeToken: Uint8Array): Promise<number | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    return box.saw ?? 0;
   }
 
   async allow(key: string, limit: number, windowMs: number): Promise<boolean> {

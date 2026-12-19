@@ -184,6 +184,30 @@ test("presence is a stamp the reader can see for the relay week", async () => {
   assert.equal(stale.body.fresh, false);
 });
 
+test("opening a chat publishes how far the reader got, and the writer can read it", async () => {
+  const store = new MemoryStore();
+  const id = new Uint8Array(16);
+  id[0] = 19;
+  const read = new Uint8Array(32).fill(3);
+  const write = new Uint8Array(32).fill(4);
+  await call(store, "POST", "/v1/mailboxes", {
+    mailbox_id: toHex(id),
+    read_hash: toHex(blake3(read)),
+    write_hash: toHex(blake3(write)),
+    nonce: solve(id, 8).toString(),
+  });
+  const denied = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/saw`, { cursor: 160 }, write);
+  assert.equal(denied.status, 401);
+  const posted = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/saw`, { cursor: 160 }, read);
+  assert.equal(posted.status, 200);
+  const older = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/saw`, { cursor: 40 }, read);
+  assert.equal(older.status, 200);
+  const hidden = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/saw`, undefined, read);
+  assert.equal(hidden.status, 401);
+  const seen = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/saw`, undefined, write);
+  assert.equal(seen.body.cursor, 160);
+});
+
 test("a bad proof is refused", async () => {
   const id = new Uint8Array(16);
   const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {
