@@ -176,6 +176,55 @@ void main() {
     expect(chosen, 4 * 1024 * 1024);
   });
 
+  testWidgets('a finger on the border sets the amount', (tester) async {
+    var chosen = 256 * 1024;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => BorderDial(
+            progress: 0,
+            maxBytes: 25 * 1024 * 1024,
+            live: true,
+            frame: true,
+            onChanged: (value) => setState(() => chosen = value),
+            child: const Center(child: SizedBox(width: 40, height: 40)),
+          ),
+        ),
+      ),
+    ));
+    await tester.tapAt(const Offset(640, 24));
+    await tester.pump();
+    expect(chosen, greaterThan(256 * 1024));
+  });
+
+  testWidgets('a long name keeps the dot inside the title', (tester) async {
+    final controller = TextEditingController(text: 'A very long nickname that cannot fit in a narrow title');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            key: const Key('nick-slot'),
+            width: 180,
+            child: NickTitle(controller: controller, online: true, onSubmitted: () {}),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    final box = tester.getRect(find.byKey(const Key('nick-slot')));
+    final dot = tester.getRect(find.byType(OnlineDot));
+    expect(dot.left, greaterThanOrEqualTo(box.left));
+    expect(dot.right, lessThanOrEqualTo(box.right + 0.5));
+    expect(find.textContaining('A very long nickname'), findsOneWidget);
+
+    controller.text = 'Ada';
+    await tester.pump();
+    final shortDot = tester.getRect(find.byType(OnlineDot));
+    expect(shortDot.left, lessThan(box.left + 80));
+    expect(shortDot.right, lessThanOrEqualTo(box.right + 0.5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a size mark sets the slider', (tester) async {
     var chosen = 256 * 1024;
     await tester.pumpWidget(MaterialApp(

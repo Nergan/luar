@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../format.dart';
+import '../online_dot.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -33,6 +34,10 @@ class _ChatPageState extends State<ChatPage> {
   String title = '';
   int? cost;
   bool rename = false;
+  bool loaded = false;
+  bool sending = false;
+  bool picking = false;
+  final selected = <String>{};
 
   @override
   void initState() {
@@ -83,20 +88,28 @@ class _ChatPageState extends State<ChatPage> {
       balance = Map<String, dynamic>.from(reply['balance'] as Map? ?? {});
       final next = '${balance['name'] ?? ''}';
       if (next.isNotEmpty) title = next;
+      loaded = balance.containsKey('left');
+      selected.removeWhere((id) => !messages.any((item) => item['id'] == id));
+      if (selected.isEmpty) picking = false;
       error = '';
     });
   }
 
   Future<void> _sendText() async {
     final body = _text.text;
-    if (body.trim().isEmpty) return;
-    final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
-    if (reply['ok'] != true) {
-      setState(() => error = '${reply['error']}');
-      return;
+    if (sending || body.trim().isEmpty) return;
+    sending = true;
+    try {
+      final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
+      if (reply['ok'] != true) {
+        setState(() => error = '${reply['error']}');
+        return;
+      }
+      _text.clear();
+      await _refresh();
+    } finally {
+      sending = false;
     }
-    _text.clear();
-    await _refresh();
   }
 
   Future<void> _photo() async {
@@ -152,6 +165,45 @@ class _ChatPageState extends State<ChatPage> {
     await _refresh();
   }
 
+  Future<void> _dropSelected() async {
+    final ids = selected.toList();
+    if (ids.isEmpty) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(ids.length == 1 ? 'Delete this note?' : 'Delete ${ids.length} notes?'),
+        content: const Text('They disappear on this phone and on the other phone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final reply = await widget.session.command({'op': 'drop', 'conv': widget.conv, 'ids': ids});
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      setState(() => error = '${reply['error'] ?? 'Those notes could not be deleted.'}');
+      return;
+    }
+    setState(() {
+      selected.clear();
+      picking = false;
+    });
+    await _refresh();
+  }
+
+  void _toggle(String id) {
+    setState(() {
+      if (selected.contains(id)) {
+        selected.remove(id);
+      } else {
+        selected.add(id);
+      }
+      picking = selected.isNotEmpty;
+    });
+  }
+
   Future<void> _forget() async {
     if (!await confirmForgetChat(context, title)) return;
     if (!mounted) return;
@@ -175,21 +227,44 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     final nudge = balance['gift_nudge'] == true;
+    final who = title.isEmpty ? 'In person' : title;
+    final emptyPad = loaded && ((balance['left'] as num?)?.toInt() ?? 0) == 0 && messages.every((item) => item['kind'] == 'service');
     return Scaffold(
       appBar: AppBar(
-        title: Text(title.isEmpty ? 'In person' : title),
-        actions: [
-          IconButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv))),
-            icon: const Icon(Icons.bluetooth),
-            tooltip: 'Add Luarzinho',
-          ),
-          IconButton(onPressed: _forget, tooltip: 'Delete chat', icon: const Icon(Icons.delete_outline)),
-        ],
+        title: picking
+            ? Text('${selected.length} selected')
+            : Row(
+                children: [
+                  Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: 8),
+                  OnlineDot(online: balance['peer_online'] == true),
+                ],
+              ),
+        actions: picking
+            ? [
+                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: 'Cancel', icon: const Icon(Icons.close)),
+                IconButton(onPressed: _dropSelected, tooltip: 'Delete notes', icon: const Icon(Icons.delete_outline)),
+              ]
+            : [
+                IconButton(
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv))),
+                  icon: const Icon(Icons.bluetooth),
+                  tooltip: 'Add Luarzinho',
+                ),
+                IconButton(onPressed: _forget, tooltip: 'Delete chat', icon: const Icon(Icons.delete_outline)),
+              ],
       ),
       body: Column(
         children: [
-          BalanceBar(balance: balance),
+          if (!loaded)
+            const Padding(padding: EdgeInsets.all(16), child: Text('Opening this chat'))
+          else if (emptyPad)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('This chat has no Luarzinho yet. Meet again and add some.'),
+            )
+          else
+            BalanceBar(balance: balance),
           if ('${balance['warning'] ?? ''}'.isNotEmpty)
             Container(
               width: double.infinity,
@@ -219,7 +294,14 @@ class _ChatPageState extends State<ChatPage> {
               itemCount: messages.length,
               itemBuilder: (context, index) {
                 final message = messages[messages.length - 1 - index];
-                return _Bubble(message: message, media: _media);
+                final id = '${message['id']}';
+                return _Bubble(
+                  message: message,
+                  media: _media,
+                  picked: selected.contains(id),
+                  onPress: picking ? () => _toggle(id) : null,
+                  onHold: () => _toggle(id),
+                );
               },
             ),
           ),
@@ -252,7 +334,7 @@ class _ChatPageState extends State<ChatPage> {
 String _statusLabel(String status) {
   switch (status) {
     case 'pending':
-      return 'waiting to leave';
+      return 'sending';
     case 'sent':
       return 'sent';
     case 'held':
@@ -265,9 +347,12 @@ String _statusLabel(String status) {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.media});
+  const _Bubble({required this.message, required this.media, required this.picked, this.onPress, this.onHold});
   final Map<String, dynamic> message;
   final Future<File?> Function(String id) media;
+  final bool picked;
+  final VoidCallback? onPress;
+  final VoidCallback? onHold;
 
   @override
   Widget build(BuildContext context) {
@@ -276,26 +361,29 @@ class _Bubble extends StatelessWidget {
     final text = '${message['text']}';
     final status = '${message['status']}';
     if (kind == 'service') {
-      if (text == 'need-gift' || text.startsWith('nick:')) return const SizedBox.shrink();
+      if (text == 'need-gift' || text.startsWith('nick:') || text.startsWith('drop:')) return const SizedBox.shrink();
       final line = text.startsWith('gift:') ? 'A block of Luarzinho changed hands.' : text;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Center(child: Text(line, textAlign: TextAlign.center)));
     }
-    final background = mine ? lime : ink;
-    final foreground = mine ? ink : lime;
+    final background = picked || mine ? lime : ink;
+    final foreground = picked || mine ? ink : lime;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
+      child: GestureDetector(
+        onTap: onPress,
+        onLongPress: onHold,
+        child: Container(
           margin: const EdgeInsets.symmetric(vertical: 4),
           padding: const EdgeInsets.all(10),
           constraints: const BoxConstraints(maxWidth: 280),
           clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(color: background, border: Border.all(color: lime, width: 2), borderRadius: luarRadius),
+          decoration: BoxDecoration(color: background, border: Border.all(color: lime, width: picked ? 4 : 2), borderRadius: luarRadius),
           child: DefaultTextStyle(
             style: TextStyle(color: foreground, fontSize: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (kind == 'sticker') StickerMark(id: text, onInk: mine),
+                if (kind == 'sticker') StickerMark(id: text, onInk: mine || picked),
                 if (kind == 'image') FutureBuilder<File?>(
                   future: media('${message['media']}'),
                   builder: (context, snapshot) {
@@ -311,6 +399,7 @@ class _Bubble extends StatelessWidget {
             ),
           ),
         ),
+      ),
     );
   }
 }

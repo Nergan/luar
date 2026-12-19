@@ -25,7 +25,7 @@ export interface Store {
   list(mailbox: string, readToken: Uint8Array, after: number): Promise<EnvelopeRow[] | "auth">;
   ack(mailbox: string, readToken: Uint8Array, seq: number): Promise<"ok" | "auth" | "missing">;
   stamp(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth">;
-  presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth">;
+  presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean; seen_at: number } | "auth">;
   receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth">;
   forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth">;
   allow(key: string, limit: number, windowMs: number): Promise<boolean>;
@@ -134,11 +134,11 @@ export class MemoryStore implements Store {
     return "ok";
   }
 
-  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth"> {
+  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean; seen_at: number } | "auth"> {
     const box = this.boxes.get(mailbox);
     if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
     const age = this.now() - box.seenAt;
-    return { fresh: box.seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS };
+    return { fresh: box.seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS, seen_at: box.seenAt };
   }
 
   async receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth"> {
@@ -443,13 +443,13 @@ export class MongoStore implements Store {
     return "ok";
   }
 
-  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean } | "auth"> {
+  async presence(mailbox: string, readToken: Uint8Array): Promise<{ fresh: boolean; seen_at: number } | "auth"> {
     const db = await this.db();
     const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
     if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
     const seenAt = box.seenAt?.getTime() ?? 0;
     const age = Date.now() - seenAt;
-    return { fresh: seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS };
+    return { fresh: seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS, seen_at: seenAt };
   }
 
   async receipts(mailbox: string, writeToken: Uint8Array): Promise<string[] | "auth"> {

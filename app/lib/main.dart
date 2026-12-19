@@ -22,21 +22,55 @@ class LuarApp extends StatefulWidget {
 
 class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
   final session = Session();
+  Timer? _retry;
+  bool _resumed = true;
+  bool _opening = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(session.boot().then((_) async {
+    unawaited(_open());
+    _retry = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!_resumed || session.bridge != null || session.root.isEmpty || _opening) return;
+      unawaited(_resume());
+    });
+  }
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      await stopMailboxService();
+      await session.boot();
       if (!session.ready) return;
       await Permission.notification.request();
       await startMailboxService();
       await shareMailboxKey(session.key);
-    }));
+    } finally {
+      _opening = false;
+    }
+  }
+
+  Future<void> _resume() async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      if (session.bridge == null && session.root.isNotEmpty) {
+        await stopMailboxService();
+      }
+      await session.foreground();
+      if (session.bridge == null) return;
+      await startMailboxService();
+      await shareMailboxKey(session.key);
+    } finally {
+      _opening = false;
+    }
   }
 
   @override
   void dispose() {
+    _retry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -44,9 +78,11 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
+      _resumed = false;
       session.background();
     } else if (state == AppLifecycleState.resumed) {
-      unawaited(session.foreground().then((_) => shareMailboxKey(session.key)));
+      _resumed = true;
+      unawaited(_resume());
     }
   }
 

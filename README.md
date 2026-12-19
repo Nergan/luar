@@ -10,7 +10,7 @@ The mailbox is a Cloudflare Worker at <https://luar.makarka7923.workers.dev>. It
 
 One phone picks the other from the nearby list. The other accepts or declines. Both then choose the same amount on a shared slider. The smaller phone sets the ceiling, and Luar still leaves some free space. Each phone builds the pad itself, so those bytes are not sent through the air. The chat opens only after both phones compute the same mark. A request by itself does not create a chat.
 
-After that they can write notes and send photos. The composer names the cost before a note goes out. A new name rides along with the next note. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
+After that they can write notes and send photos. The composer names the cost before a note goes out. A note says sending until the other phone has taken it. Hold a note to select it; several can be deleted on both phones at once. The chat list shows a dot when the other phone has opened Luar recently. A new name rides along with the next note. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
 
 When the stock runs out, the same meeting is repeated for that chat. New blocks are written on the end.
 

@@ -178,6 +178,7 @@ test("presence is a stamp the reader can see for the relay week", async () => {
   assert.equal(stamped.status, 200);
   const fresh = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/presence`, undefined, read);
   assert.equal(fresh.body.fresh, true);
+  assert.equal(fresh.body.seen_at, clock);
   clock += RELAY_TTL_MS + 1;
   const stale = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/presence`, undefined, read);
   assert.equal(stale.body.fresh, false);

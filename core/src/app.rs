@@ -347,6 +347,17 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             delete_chat(inner, need_str(request, "conv")?)?;
             Ok(json!({"ok": true}))
         }
+        "drop" => {
+            let conv = need_str(request, "conv")?;
+            let ids = request
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).take(40).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let mut chat = open_chat(inner, conv)?;
+            chat.drop_notes(&ids)?;
+            Ok(json!({"ok": true, "balance": chat.balance_json()}))
+        }
         "gift" => {
             let mut chat = open_chat(inner, need_str(request, "conv")?)?;
             let sent = chat.gift_block()?;
@@ -358,7 +369,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 sync_all(inner)
             } else {
                 let mut chat = open_chat(inner, conv)?;
-                net::sync_chat(&mut chat, &inner.agent, &inner.server)
+                net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(8))
             }
         }
         "health" => {
@@ -523,7 +534,7 @@ fn sync_all(inner: &Inner) -> Result<Value, String> {
     for row in list_chats(inner)? {
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
         let mut chat = open_chat(inner, conv)?;
-        match net::sync_chat(&mut chat, &inner.agent, &inner.server) {
+        match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(8)) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -766,6 +777,10 @@ mod tests {
         let saved = core.command(&json!({"op": "meet_commit", "hash_b64": hash}));
         assert_eq!(saved.get("ok").and_then(|value| value.as_bool()), Some(true), "{saved}");
         assert_eq!(saved.get("name").and_then(|value| value.as_str()), Some("Bea"));
+        let conv = saved.get("conv").and_then(|value| value.as_str()).unwrap();
+        let opened = core.command(&json!({"op": "messages", "conv": conv}));
+        let left = opened["balance"]["left"].as_u64().unwrap_or(0);
+        assert!(left > 0, "a new chat should still have Luarzinho, got {opened}");
         drop(core);
         let _ = fs::remove_dir_all(&dir);
     }

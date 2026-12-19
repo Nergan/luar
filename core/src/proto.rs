@@ -64,7 +64,7 @@ pub fn kind_limit(kind: u8) -> usize {
         KIND_TEXT => 4_000,
         KIND_REACTION | KIND_STICKER => 32,
         KIND_IMAGE => 1_500_000,
-        KIND_SERVICE => 200,
+        KIND_SERVICE => 1_200,
         _ => 0,
     }
 }

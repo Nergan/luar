@@ -149,7 +149,7 @@ class Session extends ChangeNotifier {
   Future<void> foreground() async {
     if (bridge != null || root.isEmpty) return;
     var last = '';
-    for (var attempt = 0; attempt < 15; attempt++) {
+    for (var attempt = 0; attempt < 40; attempt++) {
       Bridge? opened;
       try {
         opened = Bridge.open(root, key);

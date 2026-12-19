@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'format.dart';
+import 'online_dot.dart';
 import 'theme.dart';
 
 class QrView extends StatelessWidget {
@@ -604,7 +606,7 @@ class BorderDial extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = Size(constraints.maxWidth, constraints.maxHeight);
-        final loop = roundEdgeLoop(size, 16, 36, padding);
+        final loop = roundEdgeLoop(size, _dialInset, _dialBend, padding);
         final metric = loop.computeMetrics().isEmpty ? null : loop.computeMetrics().first;
         final marks = <Widget>[];
         if (live && metric != null && maxBytes >= meetingPair) {
@@ -641,26 +643,148 @@ class BorderDial extends StatelessWidget {
         return Stack(
           fit: StackFit.expand,
           children: [
-            CustomPaint(painter: _DialPainter(progress, padding, frame, live), child: const SizedBox.expand()),
-            if (onChanged != null && metric != null)
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onPanDown: (details) => _slide(metric, details.localPosition),
-                  onPanUpdate: (details) => _slide(metric, details.localPosition),
-                ),
-              ),
+            CustomPaint(painter: _DialPainter(progress, padding, live && frame), child: const SizedBox.expand()),
             child,
+            if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, onChanged: onChanged!),
             ...marks,
           ],
         );
       },
     );
   }
+}
 
-  void _slide(ui.PathMetric metric, Offset local) {
-    final change = onChanged;
-    if (change == null || maxBytes <= meetingPair) return;
+const _dialInset = 20.0;
+const _dialBend = 36.0;
+
+class _DialPainter extends CustomPainter {
+  _DialPainter(this.progress, this.padding, this.thumb);
+  final double progress;
+  final EdgeInsets padding;
+  final bool thumb;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 40 || size.height <= 40) return;
+    final loop = roundEdgeLoop(size, _dialInset, _dialBend, padding);
+    if (loop.computeMetrics().isEmpty) return;
+    final metric = loop.computeMetrics().first;
+    final shell = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true
+      ..strokeWidth = 14
+      ..color = lime;
+    canvas.drawPath(loop, shell);
+    final groove = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true
+      ..strokeWidth = 8
+      ..color = ink;
+    canvas.drawPath(loop, groove);
+    final clamped = progress.clamp(0.0, 1.0);
+    final end = metric.length * clamped;
+    if (end > 1) {
+      final fill = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
+        ..strokeWidth = 8
+        ..color = lime;
+      canvas.drawPath(metric.extractPath(0, end > metric.length ? metric.length : end), fill);
+    }
+    if (thumb) {
+      final tangent = metric.getTangentForOffset(_along(metric.length, clamped));
+      if (tangent != null) {
+        canvas.drawCircle(tangent.position, 9, Paint()..color = lime..isAntiAlias = true);
+        canvas.drawCircle(tangent.position, 4, Paint()..color = ink..isAntiAlias = true);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DialPainter old) => old.progress != progress || old.padding != padding || old.thumb != thumb;
+}
+
+/// A finger on the rounded edge. The center of the screen is left for the buttons.
+class _EdgeSlide extends LeafRenderObjectWidget {
+  const _EdgeSlide({required this.padding, required this.maxBytes, required this.onChanged});
+  final EdgeInsets padding;
+  final int maxBytes;
+  final ValueChanged<int> onChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _EdgeSlideBox(padding, maxBytes, onChanged);
+
+  @override
+  void updateRenderObject(BuildContext context, _EdgeSlideBox renderObject) {
+    renderObject
+      ..padding = padding
+      ..maxBytes = maxBytes
+      ..onChanged = onChanged;
+  }
+}
+
+class _EdgeSlideBox extends RenderBox {
+  _EdgeSlideBox(this._padding, this._maxBytes, this._onChanged);
+  EdgeInsets _padding;
+  int _maxBytes;
+  ValueChanged<int> _onChanged;
+  ui.PathMetric? _metric;
+
+  set padding(EdgeInsets value) {
+    if (_padding == value) return;
+    _padding = value;
+    markNeedsLayout();
+  }
+
+  set maxBytes(int value) {
+    _maxBytes = value;
+  }
+
+  set onChanged(ValueChanged<int> value) {
+    _onChanged = value;
+  }
+
+  @override
+  void performLayout() {
+    size = constraints.biggest;
+    final loop = roundEdgeLoop(size, _dialInset, _dialBend, _padding);
+    _metric = loop.computeMetrics().isEmpty ? null : loop.computeMetrics().first;
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final metric = _metric;
+    if (metric == null || !size.contains(position) || !_near(metric, position)) return false;
+    result.add(BoxHitTestEntry(this, position));
+    return true;
+  }
+
+  bool _near(ui.PathMetric metric, Offset position) {
+    const steps = 80;
+    var best = double.infinity;
+    for (var i = 0; i <= steps; i++) {
+      final point = metric.getTangentForOffset(_along(metric.length, i / steps))?.position;
+      if (point == null) continue;
+      final dist = (point - position).distance;
+      if (dist < best) best = dist;
+    }
+    return best <= 64;
+  }
+
+  @override
+  void handleEvent(PointerEvent event, BoxHitTestEntry entry) {
+    if (event is PointerDownEvent || event is PointerMoveEvent) _pick(event.localPosition);
+  }
+
+  void _pick(Offset local) {
+    final metric = _metric;
+    if (metric == null || _maxBytes <= meetingPair) return;
     var best = double.infinity;
     var chosen = 0.0;
     const steps = 160;
@@ -674,51 +798,10 @@ class BorderDial extends StatelessWidget {
         chosen = t;
       }
     }
-    if (best > 36) return;
-    final raw = meetingPair + chosen * (maxBytes - meetingPair);
-    change(snapMeeting(raw.round(), maxBytes));
+    if (best > 64) return;
+    final raw = meetingPair + chosen * (_maxBytes - meetingPair);
+    _onChanged(snapMeeting(raw.round(), _maxBytes));
   }
-}
-
-class _DialPainter extends CustomPainter {
-  _DialPainter(this.progress, this.padding, this.frame, this.thumb);
-  final double progress;
-  final EdgeInsets padding;
-  final bool frame;
-  final bool thumb;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 40 || size.height <= 40) return;
-    final loop = roundEdgeLoop(size, 16, 36, padding);
-    if (loop.computeMetrics().isEmpty) return;
-    final metric = loop.computeMetrics().first;
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true
-      ..color = lime;
-    if (frame) {
-      stroke.strokeWidth = 2.5;
-      canvas.drawPath(loop, stroke);
-    }
-    final clamped = progress.clamp(0.0, 1.0);
-    final end = metric.length * clamped;
-    if (end > 1) {
-      stroke.strokeWidth = frame ? 5 : 4;
-      canvas.drawPath(metric.extractPath(0, end > metric.length ? metric.length : end), stroke);
-    }
-    if (frame && thumb) {
-      final tangent = metric.getTangentForOffset(_along(metric.length, clamped));
-      if (tangent != null) {
-        canvas.drawCircle(tangent.position, 6, Paint()..color = lime..isAntiAlias = true);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DialPainter old) => old.progress != progress || old.padding != padding || old.frame != frame || old.thumb != thumb;
 }
 
 double _along(double length, double t) {
@@ -738,4 +821,141 @@ class _LeftClip extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(covariant _LeftClip old) => old.fraction != fraction;
+}
+
+/// The name in the title, with the online dot immediately after it.
+/// A name that does not fit stays inside the title and scrolls.
+class NickTitle extends StatefulWidget {
+  const NickTitle({super.key, required this.controller, required this.online, required this.onSubmitted});
+  final TextEditingController controller;
+  final bool online;
+  final VoidCallback onSubmitted;
+
+  @override
+  State<NickTitle> createState() => _NickTitleState();
+}
+
+class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMixin {
+  late final FocusNode _focus;
+  late final AnimationController _marquee;
+  bool _editing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus = FocusNode()..addListener(_paint);
+    widget.controller.addListener(_paint);
+    _marquee = AnimationController(vsync: this, duration: const Duration(milliseconds: 2800));
+  }
+
+  @override
+  void didUpdateWidget(NickTitle old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_paint);
+      widget.controller.addListener(_paint);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_paint);
+    _focus.removeListener(_paint);
+    _focus.dispose();
+    _marquee.dispose();
+    super.dispose();
+  }
+
+  void _paint() {
+    if (_editing && !_focus.hasFocus) _editing = false;
+    if (mounted) setState(() {});
+  }
+
+  void _edit() {
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const style = TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final limit = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
+        final slot = (limit - 18).clamp(0.0, limit);
+        final sample = widget.controller.text.isEmpty ? 'Your name' : widget.controller.text;
+        final painter = TextPainter(text: TextSpan(text: sample, style: style), maxLines: 1, textDirection: Directionality.of(context))..layout();
+        final textWidth = painter.width;
+        painter.dispose();
+        final overflow = textWidth > slot && slot > 0;
+        final fieldWidth = overflow ? slot : textWidth.clamp(0.0, slot);
+        final editing = _editing;
+        final shouldRun = overflow && !editing;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (shouldRun) {
+            if (!_marquee.isAnimating) _marquee.repeat(reverse: true);
+          } else if (_marquee.isAnimating) {
+            _marquee.stop();
+            _marquee.value = 0;
+          }
+        });
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: editing ? slot : fieldWidth,
+              height: 28,
+              child: editing
+                  ? TextField(
+                      focusNode: _focus,
+                      controller: widget.controller,
+                      style: style,
+                      cursorColor: lime,
+                      textInputAction: TextInputAction.done,
+                      decoration: const InputDecoration(
+                        hintText: 'Your name',
+                        isDense: true,
+                        contentPadding: EdgeInsets.zero,
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                      ),
+                      onSubmitted: (_) => widget.onSubmitted(),
+                    )
+                  : GestureDetector(
+                      onTap: _edit,
+                      child: ClipRect(
+                        child: AnimatedBuilder(
+                          animation: _marquee,
+                          builder: (context, _) {
+                            final resting = !overflow || _marquee.value < 0.02;
+                            if (resting) {
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(sample, style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              );
+                            }
+                            return Align(
+                              alignment: Alignment.centerLeft,
+                              child: Transform.translate(
+                                offset: Offset(-(textWidth - fieldWidth) * _marquee.value, 0),
+                                child: Text(sample, style: style, maxLines: 1, softWrap: false),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 8),
+            OnlineDot(online: widget.online),
+          ],
+        );
+      },
+    );
+  }
 }

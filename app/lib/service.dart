@@ -174,6 +174,14 @@ void _initTask() {
   );
 }
 
+Future<void> stopMailboxService() async {
+  try {
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
+  } catch (_) {}
+}
+
 Future<void> startMailboxService() async {
   try {
     _initTask();

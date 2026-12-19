@@ -6,9 +6,12 @@
 use crate::chat::Chat;
 use crate::proto::{self, now_secs, size_class, RELAY_SECS};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str) -> Result<Value, String> {
+pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
+    if deadline_passed(deadline) {
+        return Ok(json!({"ok": true, "sent": 0, "got": 0, "warning": chat.warning()}));
+    }
     if !chat.registered() {
         for (id, read, write) in chat.both_mailboxes()? {
             create_mailbox(agent, server, &id, &read, &write)?;
@@ -18,8 +21,15 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str) -> Result<V
     let mut sent = 0;
     let (out_box, out_token) = chat.outbox_token()?;
     let (in_box, in_token) = chat.inbox_token()?;
+    if deadline_passed(deadline) {
+        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
+    }
     stamp_presence(agent, server, &out_box, &out_token)?;
-    let fresh = presence_fresh(agent, server, &in_box, &in_token)?;
+    let (fresh, online) = presence_of(agent, server, &in_box, &in_token)?;
+    chat.set_peer_online(online)?;
+    if deadline_passed(deadline) {
+        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
+    }
     let receipts = list_receipts(agent, server, &out_box, &out_token)?;
     chat.settle_outbox(&receipts)?;
     if !receipts.is_empty() {
@@ -27,9 +37,15 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str) -> Result<V
     }
     let now = now_secs();
     for (id, wire) in chat.due_uploads(now, fresh) {
+        if deadline_passed(deadline) {
+            return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
+        }
         let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
         chat.mark_on_relay(&id, seq, until)?;
         sent += 1;
+    }
+    if deadline_passed(deadline) {
+        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
     }
     let envelopes = get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())?;
     let mut got = 0;
@@ -109,16 +125,29 @@ fn stamp_presence(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: 
     }
 }
 
-fn presence_fresh(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<bool, String> {
+fn presence_of(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<(bool, bool), String> {
     let url = format!("{server}/v1/mailboxes/{}/presence", hex::encode(mailbox));
     match agent.get(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).call() {
         Ok(response) => {
             let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
-            Ok(parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false))
+            let fresh = parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let seen_at = parsed.get("seen_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            let now = now_ms();
+            let age = now.saturating_sub(seen_at);
+            let online = seen_at > 0 && now + 5_000 >= seen_at && age <= 50_000;
+            Ok((fresh, online))
         }
-        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(ureq::Error::Status(404, _)) => Ok((false, false)),
         Err(err) => Err(http_err(err)),
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn deadline_passed(deadline: Instant) -> bool {
+    Instant::now() >= deadline
 }
 
 fn list_receipts(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<Vec<String>, String> {
@@ -259,5 +288,5 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build()
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(6)).build()
 }

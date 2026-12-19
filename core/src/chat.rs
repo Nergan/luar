@@ -83,6 +83,11 @@ struct State {
     asked_gift: bool,
     gift_nudge: bool,
     bs: u32,
+    #[serde(default)]
+    peer_online: bool,
+    /// Message ids removed for both phones. A late copy of one of these is not shown again.
+    #[serde(default)]
+    tomb: Vec<String>,
 }
 
 pub struct Chat {
@@ -174,6 +179,10 @@ fn hex_id(bytes: &[u8]) -> String {
     hex::encode(bytes)
 }
 
+fn stored_bs(bs: u32) -> u32 {
+    if bs == 0 { BLOCK } else { bs }
+}
+
 impl Chat {
     pub fn create(dir: &Path, key: &[u8; 32], role: u8, pair: &Pair) -> Result<Self, String> {
         Self::create_sized(dir, key, role, pair, BLOCK)
@@ -222,6 +231,8 @@ impl Chat {
             asked_gift: false,
             gift_nudge: false,
             bs,
+            peer_online: false,
+            tomb: Vec::new(),
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -240,10 +251,11 @@ impl Chat {
             Some(item) => item.text.clone(),
             None => String::new(),
         };
+        let bs = stored_bs(state.bs);
         let mine: u64 = {
             let reserve = state.blocks.iter().enumerate().rev().find(|(_, block)| block.owner == state.role).map(|(i, _)| i);
-            state.blocks.iter().enumerate().filter(|(i, block)| block.owner == state.role && Some(*i) != reserve).map(|(_, block)| (state.bs - block.send_at.min(state.bs)) as u64).sum::<u64>()
-                + reserve.map(|i| (state.bs - state.blocks[i].send_at.min(state.bs)) as u64).unwrap_or(0)
+            state.blocks.iter().enumerate().filter(|(i, block)| block.owner == state.role && Some(*i) != reserve).map(|(_, block)| (bs - block.send_at.min(bs)) as u64).sum::<u64>()
+                + reserve.map(|i| (bs - state.blocks[i].send_at.min(bs)) as u64).unwrap_or(0)
         };
         Ok(json!({
             "conv": state.conv,
@@ -252,6 +264,7 @@ impl Chat {
             "left": mine,
             "unread": state.history.len().saturating_sub(state.read_upto),
             "warning": state.warning,
+            "peer_online": state.peer_online,
             "at": last.map(|item| item.at).unwrap_or(0),
         }))
     }
@@ -259,9 +272,25 @@ impl Chat {
     pub fn open(dir: &Path, key: &[u8; 32]) -> Result<Self, String> {
         let packed = disk::read_file(&dir.join("state.bin"))?;
         let plain = disk::open_sealed(key, &packed)?;
-        let state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
+        let mut state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
         let pad = disk::read_file(&dir.join("pad.bin"))?;
+        let mut repaired = false;
+        if state.bs == 0 {
+            state.bs = BLOCK;
+            repaired = true;
+        }
+        if state.blocks.is_empty() && !pad.is_empty() && pad.len() % BLOCK as usize == 0 {
+            let blocks = pad.len() / BLOCK as usize;
+            if blocks >= 2 && blocks % 2 == 0 {
+                state.blocks = (0..blocks).map(|i| BlockState { owner: (i % 2) as u8, send_at: 0, erased: Vec::new() }).collect();
+                state.bs = BLOCK;
+                repaired = true;
+            }
+        }
         let mut chat = Chat { dir: dir.to_path_buf(), key: *key, pad, state };
+        if repaired {
+            chat.save_state()?;
+        }
         if chat.pad.len() != chat.state.blocks.len() * chat.bs() as usize {
             return Err("The Luarzinho file does not match its blocks.".into());
         }
@@ -314,7 +343,7 @@ impl Chat {
     }
 
     fn bs(&self) -> u32 {
-        self.state.bs
+        stored_bs(self.state.bs)
     }
 
     fn save_state(&self) -> Result<(), String> {
@@ -649,7 +678,10 @@ impl Chat {
         let spans = self.erase_ranges(&opened.ranges);
         self.state.got_peer += opened.ranges.iter().map(|range| range.len as u64).sum::<u64>();
         let id_hex = hex_id(&opened.id);
-        let (text, media) = if opened.kind == KIND_IMAGE {
+        let hidden = self.state.tomb.iter().any(|item| item == &id_hex) || self.state.history.iter().any(|item| item.id == id_hex);
+        let (text, media) = if hidden {
+            (String::new(), String::new())
+        } else if opened.kind == KIND_IMAGE {
             disk::write_atomic(
                 &self.dir.join("media").join(format!("{id_hex}.bin")),
                 &disk::seal(&self.key, &opened.body)?,
@@ -672,16 +704,24 @@ impl Chat {
             }
             (text, String::new())
         };
-        self.state.history.push(Hist {
-            id: id_hex,
-            dir: 1,
-            kind: opened.kind,
-            text,
-            media,
-            at: now_secs(),
-            cost: opened.ranges.iter().map(|range| range.len).sum(),
-            sent_after: 0,
-        });
+        if !hidden {
+            let drop_ids = text.strip_prefix("drop:").map(|list| {
+                list.split(',').map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect::<Vec<_>>()
+            });
+            if let Some(ids) = drop_ids {
+                self.remove_ids(&ids)?;
+            }
+            self.state.history.push(Hist {
+                id: id_hex,
+                dir: 1,
+                kind: opened.kind,
+                text,
+                media,
+                at: now_secs(),
+                cost: opened.ranges.iter().map(|range| range.len).sum(),
+                sent_after: 0,
+            });
+        }
         self.push_seen(digest);
         self.save_state()?;
         disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
@@ -690,8 +730,8 @@ impl Chat {
 
     fn push_seen(&mut self, digest: String) {
         self.state.seen.push(digest);
-        if self.state.seen.len() > 64 {
-            let extra = self.state.seen.len() - 64;
+        if self.state.seen.len() > 1024 {
+            let extra = self.state.seen.len() - 1024;
             self.state.seen.drain(0..extra);
         }
     }
@@ -745,6 +785,11 @@ impl Chat {
         self.save_state()?;
         disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
         for item in pending {
+            let twin = self.state.outbox.iter().any(|row| row.kind == item.kind && row.text == item.text && row.on_server);
+            self.state.history.retain(|row| row.id != item.id);
+            if twin {
+                continue;
+            }
             let body = if item.kind == KIND_IMAGE {
                 let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", item.media)))?;
                 disk::open_sealed(&self.key, &packed)?
@@ -756,7 +801,71 @@ impl Chat {
                 self.save_state()?;
             }
         }
+        self.save_state()?;
         Ok(())
+    }
+
+    pub fn set_peer_online(&mut self, online: bool) -> Result<(), String> {
+        if self.state.peer_online == online {
+            return Ok(());
+        }
+        self.state.peer_online = online;
+        self.save_state()
+    }
+
+    /// Remove these notes here and seal one service note so the other phone removes them too.
+    pub fn drop_notes(&mut self, ids: &[String]) -> Result<(), String> {
+        let known: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                self.state.history.iter().any(|item| item.id == **id && item.kind != KIND_SERVICE)
+                    || self.state.outbox.iter().any(|item| item.id == **id && item.kind != KIND_SERVICE)
+            })
+            .take(40)
+            .cloned()
+            .collect();
+        if known.is_empty() {
+            return Ok(());
+        }
+        let mut body = String::from("drop:");
+        let mut listed = Vec::new();
+        for id in &known {
+            let extra = if listed.is_empty() { id.len() } else { id.len() + 1 };
+            if body.len() + extra > 1100 {
+                break;
+            }
+            if !listed.is_empty() {
+                body.push(',');
+            }
+            body.push_str(id);
+            listed.push(id.clone());
+        }
+        self.deliver(KIND_SERVICE, body.as_bytes())?;
+        self.remove_ids(&listed)
+    }
+
+    fn remove_ids(&mut self, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let set: HashSet<&str> = ids.iter().map(|id| id.as_str()).collect();
+        self.state.history.retain(|item| !set.contains(item.id.as_str()));
+        self.state.outbox.retain(|item| !set.contains(item.id.as_str()));
+        for id in ids {
+            if !self.state.tomb.iter().any(|item| item == id) {
+                self.state.tomb.push(id.clone());
+            }
+            let path = self.dir.join("media").join(format!("{id}.bin"));
+            if path.is_file() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        if self.state.tomb.len() > 4000 {
+            let extra = self.state.tomb.len() - 4000;
+            self.state.tomb.drain(0..extra);
+        }
+        self.state.read_upto = self.state.read_upto.min(self.state.history.len());
+        self.save_state()
     }
 
     pub fn append_pad(&mut self, extra: &[u8]) -> Result<(), String> {
@@ -912,6 +1021,7 @@ impl Chat {
             "conv": self.state.conv,
             "role": if self.state.role == 0 { "shower" } else { "receiver" },
             "unread": self.state.history.len().saturating_sub(self.state.read_upto),
+            "peer_online": self.state.peer_online,
         })
     }
 
@@ -940,16 +1050,18 @@ impl Chat {
     fn row(&self, item: &Hist) -> serde_json::Value {
         let out = self.state.outbox.iter().find(|out| out.id == item.id);
         let seen = item.sent_after > 0 && self.state.peer_saw >= item.sent_after;
+        let delivered = out.map(|row| row.delivered).unwrap_or(false);
         let status = if item.dir == 1 {
             "in"
-        } else if out.map(|row| row.delivered).unwrap_or(false) || seen {
+        } else if seen {
             "read"
-        } else if out.map(|row| !row.on_server).unwrap_or(false) {
-            "pending"
+        } else if delivered {
+            "sent"
         } else if out.map(|row| !row.wire.is_empty() && row.relay_until > 0 && now_secs() >= row.relay_until).unwrap_or(false) {
             "held"
         } else {
-            "sent"
+            // Still on this phone, or sitting in the mailbox. Not on the other phone yet.
+            "pending"
         };
         json!({
             "id": item.id,
@@ -1185,6 +1297,7 @@ mod tests {
         let root = scratch();
         let (mut a, mut b) = pair_chats(&root, 256 * 1024);
         let sent = a.send(KIND_TEXT, b"later").unwrap();
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("pending"));
         let now = 1_700_000_000u64;
         let id = a.state.outbox[0].id.clone();
         let digest = a.state.outbox[0].digest.clone();
@@ -1203,7 +1316,9 @@ mod tests {
         assert!(a.state.outbox[0].wire.is_empty());
         assert!(a.due_uploads(now + RELAY_SECS + 5, true).is_empty());
         let status = a.messages_json(5)["messages"][0]["status"].as_str().unwrap().to_string();
-        assert_eq!(status, "read");
+        assert_eq!(status, "sent");
+        a.state.peer_saw = a.state.sent_bytes;
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("read"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1226,6 +1341,35 @@ mod tests {
         drop(a);
         let a = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
         assert_eq!(a.preview_as(KIND_TEXT, 4, "Ada")["rename"], false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_block_size_still_counts_the_pad() {
+        let root = scratch();
+        let (mut a, _) = pair_chats(&root, 256 * 1024);
+        let before = a.balance_json()["left"].as_u64().unwrap();
+        a.state.bs = 0;
+        a.save_state().unwrap();
+        drop(a);
+        let a = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
+        assert_eq!(a.balance_json()["left"].as_u64().unwrap(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropping_a_note_hides_it_for_both_and_a_late_copy_stays_hidden() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let sent = a.send(KIND_TEXT, b"hello").unwrap();
+        let id = a.state.history.last().unwrap().id.clone();
+        a.drop_notes(std::slice::from_ref(&id)).unwrap();
+        assert!(a.state.history.iter().all(|item| item.text != "hello"));
+        let drop_wire = a.state.outbox.iter().find(|item| item.text.starts_with("drop:")).unwrap().wire.clone();
+        assert_eq!(b.accept(&drop_wire).unwrap(), "ok");
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        assert!(b.state.history.iter().all(|item| item.text != "hello"));
+        assert_eq!(b.accept(&sent.wire).unwrap(), "dup");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

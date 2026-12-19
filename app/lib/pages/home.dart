@@ -32,6 +32,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String error = '';
   bool online = false;
   Timer? _link;
+  Timer? _chats;
   Timer? _nickTimer;
   Timer? _updateTimer;
   bool _probing = false;
@@ -51,12 +52,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _probe();
     _link = Timer.periodic(const Duration(seconds: 2), (_) => _probe());
+    _chats = Timer.periodic(const Duration(seconds: 15), (_) => _reload());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _link?.cancel();
+    _chats?.cancel();
     _nickTimer?.cancel();
     _updateTimer?.cancel();
     _nick.dispose();
@@ -117,7 +120,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  bool _reloading = false;
+
   Future<void> _reload() async {
+    if (_reloading) return;
+    _reloading = true;
+    try {
+      await _reloadNow();
+    } finally {
+      _reloading = false;
+    }
+  }
+
+  Future<void> _reloadNow() async {
     await widget.session.command({'op': 'sync'});
     final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
@@ -185,7 +200,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(
-        title: _NameMark(controller: _nick, online: online, onSubmitted: _saveNick),
+        title: NickTitle(controller: _nick, online: online, onSubmitted: () => unawaited(_saveNick())),
         actions: [
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),
@@ -241,7 +256,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(name.isEmpty ? 'Unnamed' : name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              name.isEmpty ? 'Unnamed' : name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          OnlineDot(online: chat['peer_online'] == true),
+                                        ],
+                                      ),
                                       const SizedBox(height: 4),
                                       Text(preview.isEmpty ? 'No notes yet' : preview),
                                       const SizedBox(height: 4),
@@ -282,85 +310,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _NameMark extends StatefulWidget {
-  const _NameMark({required this.controller, required this.online, required this.onSubmitted});
-  final TextEditingController controller;
-  final bool online;
-  final VoidCallback onSubmitted;
-
-  @override
-  State<_NameMark> createState() => _NameMarkState();
-}
-
-class _NameMarkState extends State<_NameMark> {
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_paint);
-  }
-
-  @override
-  void didUpdateWidget(_NameMark old) {
-    super.didUpdateWidget(old);
-    if (old.controller != widget.controller) {
-      old.controller.removeListener(_paint);
-      widget.controller.addListener(_paint);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_paint);
-    super.dispose();
-  }
-
-  void _paint() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    const style = TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final sample = widget.controller.text.isEmpty ? 'Your name' : widget.controller.text;
-        final painter = TextPainter(text: const TextSpan(text: '', style: style), maxLines: 1, textDirection: Directionality.of(context));
-        painter.text = TextSpan(text: sample, style: style);
-        final limit = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
-        painter.layout(maxWidth: limit);
-        final room = limit - 22;
-        final width = (painter.width + 12).clamp(64.0, room < 64 ? 64.0 : room);
-        painter.dispose();
-        return Row(
-          children: [
-            SizedBox(
-              width: width,
-              child: TextField(
-                controller: widget.controller,
-                style: style,
-                cursorColor: lime,
-                textInputAction: TextInputAction.done,
-                decoration: const InputDecoration(
-                  hintText: 'Your name',
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                ),
-                onSubmitted: (_) => widget.onSubmitted(),
-              ),
-            ),
-            const SizedBox(width: 8),
-            OnlineDot(online: widget.online),
-          ],
-        );
-      },
     );
   }
 }
