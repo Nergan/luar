@@ -51,6 +51,9 @@ struct Outgoing {
     relay_until: u64,
     #[serde(default)]
     delivered: bool,
+    /// Why the last upload failed. Empty while the note is still a draft or already accepted.
+    #[serde(default)]
+    fail: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,6 +94,12 @@ struct State {
     /// How much of the other phone's pad this phone has already told them it opened.
     #[serde(default)]
     saw_sent: u64,
+    /// This phone asked to delete the chat. It stays hidden here until the mailbox has been told.
+    #[serde(default)]
+    closing: bool,
+    /// The other phone deleted the chat. This copy stays until someone here opens it and leaves.
+    #[serde(default)]
+    peer_gone: bool,
 }
 
 pub struct Chat {
@@ -195,19 +204,34 @@ fn note_status(state: &State, item: &Hist) -> &'static str {
     if item.dir == 1 {
         return "in";
     }
-    let out = state.outbox.iter().find(|out| out.id == item.id);
     let seen = item.sent_after > 0 && state.peer_saw >= item.sent_after;
-    let delivered = out.map(|row| row.delivered).unwrap_or(false);
     if seen {
-        "read"
-    } else if delivered {
-        "sent"
-    } else if out.map(|row| !row.wire.is_empty() && row.relay_until > 0 && now_secs() >= row.relay_until).unwrap_or(false) {
-        "held"
-    } else {
-        // Still on this phone, or sitting in the mailbox. Not on the other phone yet.
-        "pending"
+        return "read";
     }
+    let Some(out) = state.outbox.iter().find(|out| out.id == item.id) else {
+        return "sent";
+    };
+    if out.delivered {
+        return "sent";
+    }
+    if out.on_server {
+        // Accepted by the mailbox, still waiting for the other phone.
+        return "sending";
+    }
+    if !out.fail.is_empty() {
+        return "error";
+    }
+    "draft"
+}
+
+fn preview_cost(state: &State) -> u32 {
+    let Some(item) = state.history.iter().rev().find(|item| item.kind != KIND_SERVICE) else {
+        return 0;
+    };
+    if item.dir != 0 {
+        return 0;
+    }
+    item.cost
 }
 
 fn preview_status(state: &State) -> &'static str {
@@ -271,6 +295,8 @@ impl Chat {
             peer_online: false,
             tomb: Vec::new(),
             saw_sent: 0,
+            closing: false,
+            peer_gone: false,
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -302,6 +328,9 @@ impl Chat {
             "name": state.name,
             "preview": preview,
             "preview_status": preview_status(&state),
+            "preview_cost": preview_cost(&state),
+            "closing": state.closing,
+            "peer_gone": state.peer_gone,
             "left": mine,
             "cap": owned_cap(&state),
             "unit": unit,
@@ -666,6 +695,7 @@ impl Chat {
             digest: hex_id(blake3::hash(&wire).as_bytes()),
             relay_until: 0,
             delivered: false,
+            fail: String::new(),
         });
         self.state.history.push(Hist {
             id: id_hex,
@@ -992,8 +1022,82 @@ impl Chat {
             item.on_server = true;
             item.seq = seq;
             item.relay_until = relay_until;
+            item.fail.clear();
         }
         self.save_state()
+    }
+
+    /// The mailbox refused this copy. The note stays local and the next poll tries again.
+    pub fn note_fail(&mut self, id: &str, message: &str) -> Result<(), String> {
+        let Some(item) = self.state.outbox.iter_mut().find(|item| item.id == id) else {
+            return Ok(());
+        };
+        if item.on_server || item.delivered || item.fail == message {
+            return Ok(());
+        }
+        item.fail = message.to_string();
+        self.save_state()
+    }
+
+    /// `None` when the copy is only on this phone. `Some(digest)` when the mailbox still has it.
+    pub fn recall_plan(&self, id: &str) -> Result<Option<String>, String> {
+        let Some(item) = self.state.outbox.iter().find(|item| item.id == id) else {
+            return Err("That note is already gone.".into());
+        };
+        if item.delivered {
+            return Err("They already have this note.".into());
+        }
+        if item.kind == KIND_SERVICE {
+            return Err("That note cannot be cancelled.".into());
+        }
+        if item.on_server {
+            if item.digest.is_empty() {
+                return Err("Luar cannot find that note on the mailbox.".into());
+            }
+            return Ok(Some(item.digest.clone()));
+        }
+        Ok(None)
+    }
+
+    /// Drops the local note. The pad bytes stay spent.
+    pub fn recall_commit(&mut self, id: &str) -> Result<(), String> {
+        let media = self.state.history.iter().find(|item| item.id == id).map(|item| item.media.clone()).unwrap_or_default();
+        let before = self.state.history.len();
+        self.state.history.retain(|item| item.id != id);
+        self.state.outbox.retain(|item| item.id != id);
+        if self.state.history.len() == before {
+            return Err("That note is already gone.".into());
+        }
+        if !media.is_empty() {
+            let path = self.dir.join("media").join(format!("{media}.bin"));
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|err| err.to_string())?;
+            }
+        }
+        if self.state.read_upto > self.state.history.len() {
+            self.state.read_upto = self.state.history.len();
+        }
+        self.save_state()
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.state.closing
+    }
+
+    pub fn mark_closing(&mut self) -> Result<(), String> {
+        if !self.state.closing {
+            self.state.closing = true;
+            self.save_state()?;
+        }
+        Ok(())
+    }
+
+    pub fn mark_peer_gone(&mut self) -> Result<(), String> {
+        if !self.state.peer_gone {
+            self.state.peer_gone = true;
+            self.save_state()?;
+        }
+        Ok(())
     }
 
     /// Drop local wires the other phone has already opened. Receipts are wire
@@ -1102,6 +1206,8 @@ impl Chat {
             "role": if self.state.role == 0 { "shower" } else { "receiver" },
             "unread": self.state.history.len().saturating_sub(self.state.read_upto),
             "peer_online": self.state.peer_online,
+            "closing": self.state.closing,
+            "peer_gone": self.state.peer_gone,
         })
     }
 
@@ -1117,6 +1223,7 @@ impl Chat {
         let mut value = self.balance_json();
         value["preview"] = json!(preview);
         value["preview_status"] = json!(preview_status(&self.state));
+        value["preview_cost"] = json!(preview_cost(&self.state));
         value["at"] = json!(last.map(|item| item.at).unwrap_or(0));
         value
     }
@@ -1364,12 +1471,13 @@ mod tests {
         let root = scratch();
         let (mut a, mut b) = pair_chats(&root, 256 * 1024);
         let sent = a.send(KIND_TEXT, b"later").unwrap();
-        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("pending"));
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("draft"));
         let now = 1_700_000_000u64;
         let id = a.state.outbox[0].id.clone();
         let digest = a.state.outbox[0].digest.clone();
         assert_eq!(a.due_uploads(now, false).len(), 1);
         a.mark_on_relay(&id, 1, now + RELAY_SECS).unwrap();
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("sending"));
         assert!(a.due_uploads(now + 10, true).is_empty());
         assert!(!a.state.outbox[0].wire.is_empty());
         assert!(a.due_uploads(now + RELAY_SECS, false).is_empty());
@@ -1399,7 +1507,7 @@ mod tests {
         let stock = a.balance_json();
         assert!(stock["cap"].as_u64().unwrap() >= stock["left"].as_u64().unwrap());
         assert!(stock["unit"].as_u64().unwrap() >= 32);
-        assert_eq!(a.summary_json()["preview_status"].as_str(), Some("pending"));
+        assert_eq!(a.summary_json()["preview_status"].as_str(), Some("draft"));
         b.mark_read().unwrap();
         let cursor = b.saw_to_publish().unwrap();
         assert!(cursor > 0);
@@ -1458,6 +1566,36 @@ mod tests {
         assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
         assert!(b.state.history.iter().all(|item| item.text != "hello"));
         assert_eq!(b.accept(&sent.wire).unwrap(), "dup");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_upload_is_not_delivered_and_cancel_does_not_refund_the_pad() {
+        let root = scratch();
+        let (mut a, _) = pair_chats(&root, 256 * 1024);
+        let before = a.balance_json()["left"].as_u64().unwrap();
+        a.send(KIND_TEXT, b"later").unwrap();
+        let after = a.balance_json()["left"].as_u64().unwrap();
+        assert!(before > after);
+        let id = a.state.outbox[0].id.clone();
+        let cost = a.summary_json()["preview_cost"].as_u64().unwrap();
+        assert!(cost > 0);
+        a.note_fail(&id, "The mailbox is busy.").unwrap();
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("error"));
+        assert!(a.due_uploads(1, false).len() == 1);
+        assert!(a.recall_plan(&id).unwrap().is_none());
+        a.recall_commit(&id).unwrap();
+        assert!(a.messages_json(5)["messages"].as_array().unwrap().is_empty());
+        assert_eq!(a.balance_json()["left"].as_u64().unwrap(), after);
+        a.send(KIND_TEXT, b"again").unwrap();
+        let id = a.state.outbox[0].id.clone();
+        a.mark_on_relay(&id, 4, 1_700_000_000).unwrap();
+        assert!(a.recall_plan(&id).unwrap().is_some());
+        a.mark_peer_gone().unwrap();
+        assert_eq!(a.balance_json()["peer_gone"], true);
+        a.mark_closing().unwrap();
+        assert!(a.is_closing());
+        assert_eq!(a.balance_json()["closing"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -25,14 +25,6 @@ void main() {
     expect(snapSize('30'), isNull);
   });
 
-  test('a PIN needs four to eight digits', () {
-    expect(pinRejection(''), 'Enter 4 to 8 digits.');
-    expect(pinRejection('12'), 'Enter 4 to 8 digits.');
-    expect(pinRejection('123456789'), 'Enter 4 to 8 digits.');
-    expect(pinRejection('12ab'), 'Enter 4 to 8 digits.');
-    expect(pinRejection('1234'), isNull);
-  });
-
   test('a newer release is recognized', () {
     expect(newerVersion('0.1.0', 'v0.1.1'), isTrue);
     expect(newerVersion('0.1.0', 'v0.1.0'), isFalse);

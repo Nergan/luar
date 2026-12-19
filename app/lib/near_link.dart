@@ -193,6 +193,20 @@ class NearLink {
     await send(acceptFrame(nick, ceiling));
   }
 
+  Future<void> resumeBrowse() async {
+    _stay();
+    _busy = false;
+    _leading = false;
+    _leadFrame = null;
+    _latestSize = null;
+    await _dropRemote();
+    if (_started && !_closing) {
+      try {
+        await _scan();
+      } catch (_) {}
+    }
+  }
+
   Future<void> decline() async {
     await send(declineFrame());
     final guest = _guest;

@@ -1,12 +1,3 @@
-/// Empty when [raw] is a usable app PIN. The message is what Settings shows.
-String? pinRejection(String raw) {
-  final pin = raw.trim();
-  if (!RegExp(r"^\d{4,8}$").hasMatch(pin)) {
-    return "Enter 4 to 8 digits.";
-  }
-  return null;
-}
-
 const _guestAdjectives = [
   'Amber',
   'Brisk',

@@ -138,7 +138,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final raw = reply['chats'];
     if (!mounted) return;
     setState(() {
-      chats = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
+      chats = raw is List
+          ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).where((item) => item['closing'] != true).toList()
+          : [];
       if (reply['ok'] == false) {
         final message = '${reply['error'] ?? ''}';
         error = message == 'Luar is still opening.' ? '' : message;
@@ -244,8 +246,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     itemBuilder: (context, index) {
                       final chat = chats[index];
                       final name = '${chat['name']}';
-                      final preview = '${chat['preview']}';
-                      final status = '${chat['preview_status'] ?? ''}';
+                      final gone = chat['peer_gone'] == true;
+                      final preview = gone ? 'Deleted by the other phone' : '${chat['preview']}';
+                      final status = gone ? '' : '${chat['preview_status'] ?? ''}';
+                      final spent = noteUnits((chat['preview_cost'] as num?)?.toInt() ?? 0, unitOf(chat));
+                      final costLabel = !gone && (status == 'sending' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
                       return Container(
                         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
                         child: Row(
@@ -276,7 +281,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         ],
                                       ),
                                       const SizedBox(height: 4),
-                                      _ChatPreview(status: status, preview: preview),
+                                      _ChatPreview(status: status, preview: preview, costLabel: costLabel),
                                       const SizedBox(height: 4),
                                       BalanceBar(balance: chat, dense: true),
                                     ],
@@ -320,17 +325,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 }
 
 class _ChatPreview extends StatelessWidget {
-  const _ChatPreview({required this.status, required this.preview});
+  const _ChatPreview({required this.status, required this.preview, required this.costLabel});
   final String status;
   final String preview;
+  final String costLabel;
 
   @override
   Widget build(BuildContext context) {
-    if (status == 'pending') {
+    final body = preview.isEmpty ? 'No notes yet' : preview;
+    if (status == 'sending' || status == 'pending' || status == 'draft' || status == 'error') {
+      final mark = switch (status) {
+        'draft' => const Text('draft', style: TextStyle(fontSize: 14)),
+        'error' => const Text('not delivered', style: TextStyle(fontSize: 14)),
+        _ => const WaitingDots(text: 'sending', style: TextStyle(fontSize: 14)),
+      };
       return Row(
         children: [
-          const TrailingDots(text: 'sending', style: TextStyle(fontSize: 14), align: TextAlign.left),
-          if (preview.isNotEmpty) Flexible(child: Text('  $preview', maxLines: 1, overflow: TextOverflow.ellipsis)),
+          mark,
+          if (costLabel.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Text(costLabel, style: const TextStyle(fontSize: 14)),
+          ],
+          const SizedBox(width: 12),
+          Flexible(child: Text(body, maxLines: 1, overflow: TextOverflow.ellipsis)),
         ],
       );
     }
@@ -340,7 +357,6 @@ class _ChatPreview extends StatelessWidget {
       'held' => 'on this phone',
       _ => '',
     };
-    final text = preview.isEmpty ? 'No notes yet' : preview;
-    return Text(word.isEmpty ? text : '$word · $text', maxLines: 1, overflow: TextOverflow.ellipsis);
+    return Text(word.isEmpty ? body : '$word · $body', maxLines: 1, overflow: TextOverflow.ellipsis);
   }
 }

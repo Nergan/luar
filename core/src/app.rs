@@ -344,8 +344,30 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             Ok(json!({"ok": true}))
         }
         "delete" => {
-            delete_chat(inner, need_str(request, "conv")?)?;
-            Ok(json!({"ok": true}))
+            let conv = need_str(request, "conv")?;
+            match open_chat(inner, conv) {
+                Ok(mut chat) => {
+                    chat.mark_closing()?;
+                    Ok(json!({"ok": true}))
+                }
+                Err(_) => {
+                    delete_chat(inner, conv)?;
+                    Ok(json!({"ok": true}))
+                }
+            }
+        }
+        "recall" => {
+            let conv = need_str(request, "conv")?;
+            let id = need_str(request, "id")?;
+            let mut chat = open_chat(inner, conv)?;
+            if let Some(digest) = chat.recall_plan(id)? {
+                let (mailbox, token) = chat.outbox_token()?;
+                if !net::withdraw(&inner.agent, &inner.server, &mailbox, &token, &digest)? {
+                    return Err("They already have this note.".into());
+                }
+            }
+            chat.recall_commit(id)?;
+            Ok(json!({"ok": true, "balance": chat.balance_json()}))
         }
         "drop" => {
             let conv = need_str(request, "conv")?;
@@ -369,7 +391,13 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 sync_all(inner)
             } else {
                 let mut chat = open_chat(inner, conv)?;
-                net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12))
+                let value = net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12))?;
+                let drop_it = value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false);
+                if drop_it {
+                    drop(chat);
+                    delete_chat(inner, conv)?;
+                }
+                Ok(value)
             }
         }
         "health" => {
@@ -534,12 +562,20 @@ fn sync_all(inner: &Inner) -> Result<Value, String> {
     for row in list_chats(inner)? {
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
         let mut chat = open_chat(inner, conv)?;
-        match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12)) {
+        let drop_it = match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12)) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);
+                value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false)
             }
-            Err(err) => errors.push(err),
+            Err(err) => {
+                errors.push(err);
+                false
+            }
+        };
+        if drop_it {
+            drop(chat);
+            delete_chat(inner, conv)?;
         }
     }
     Ok(json!({"ok": errors.is_empty(), "sent": sent, "got": got, "error": errors.first().cloned().unwrap_or_default()}))

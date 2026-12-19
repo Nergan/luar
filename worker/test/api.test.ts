@@ -208,6 +208,46 @@ test("opening a chat publishes how far the reader got, and the writer can read i
   assert.equal(seen.body.cursor, 160);
 });
 
+test("deleting a chat is a flag, and a note can be withdrawn before it is acked", async () => {
+  const store = new MemoryStore();
+  const id = new Uint8Array(16);
+  id[0] = 21;
+  const read = new Uint8Array(32).fill(5);
+  const write = new Uint8Array(32).fill(6);
+  await call(store, "POST", "/v1/mailboxes", {
+    mailbox_id: toHex(id),
+    read_hash: toHex(blake3(read)),
+    write_hash: toHex(blake3(write)),
+    nonce: solve(id, 8).toString(),
+  });
+  const denied = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/gone`, {}, read);
+  assert.equal(denied.status, 401);
+  const posted = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/gone`, {}, write);
+  assert.equal(posted.status, 200);
+  const hidden = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/gone`, undefined, write);
+  assert.equal(hidden.status, 401);
+  const seen = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/gone`, undefined, read);
+  assert.equal(seen.body.gone, true);
+
+  const raw = Buffer.from("pull-this-back");
+  const digest = toHex(tokenHash(raw));
+  const wire = raw.toString("base64");
+  const put = await call(store, "PUT", `/v1/mailboxes/${toHex(id)}/envelopes`, { wire, size_class: 32 }, write);
+  assert.equal(put.status, 200);
+  const refused = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/withdraw`, { digest }, read);
+  assert.equal(refused.status, 401);
+  const pulled = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/withdraw`, { digest }, write);
+  assert.equal(pulled.status, 200);
+  const empty = await call(store, "GET", `/v1/mailboxes/${toHex(id)}/envelopes?after=0`, undefined, read);
+  assert.equal(empty.body.envelopes.length, 0);
+
+  const again = await call(store, "PUT", `/v1/mailboxes/${toHex(id)}/envelopes`, { wire, size_class: 32 }, write);
+  await call(store, "POST", `/v1/mailboxes/${toHex(id)}/envelopes/${again.body.seq}/ack`, {}, read);
+  const kept = await call(store, "POST", `/v1/mailboxes/${toHex(id)}/withdraw`, { digest }, write);
+  assert.equal(kept.status, 409);
+  assert.equal(kept.body.error, "kept");
+});
+
 test("a bad proof is refused", async () => {
   const id = new Uint8Array(16);
   const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {

@@ -10,82 +10,126 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
     if deadline_passed(deadline) {
-        return Ok(json!({"ok": true, "sent": 0, "got": 0, "warning": chat.warning()}));
+        return Ok(poll_result(chat, 0, 0, false));
+    }
+    if chat.is_closing() {
+        let (out_box, out_token) = chat.outbox_token()?;
+        let drop_it = retry_busy(|| post_gone(agent, server, &out_box, &out_token)).is_ok();
+        return Ok(poll_result(chat, 0, 0, drop_it));
     }
     if !chat.registered() {
         for (id, read, write) in chat.both_mailboxes()? {
-            create_mailbox(agent, server, &id, &read, &write)?;
+            if let Err(err) = retry_busy(|| create_mailbox(agent, server, &id, &read, &write)) {
+                remember_upload_failure(chat, &err)?;
+                return Ok(poll_result(chat, 0, 0, false));
+            }
         }
         chat.set_registered()?;
     }
     let mut sent = 0;
+    let mut got = 0;
     let (out_box, out_token) = chat.outbox_token()?;
     let (in_box, in_token) = chat.inbox_token()?;
-    // Receipts and the notes waiting to leave go out before presence.
-    // A slow presence check used to eat the whole budget, so a note stayed on "sending".
+    // A failure on receipts, presence, or the inbox must not skip the upload.
+    // One 503 used to abort the whole poll, so the note never left the phone.
     if !deadline_passed(deadline) {
-        let receipts = list_receipts(agent, server, &out_box, &out_token)?;
-        chat.settle_outbox(&receipts)?;
-        if !receipts.is_empty() {
-            forget_receipts(agent, server, &out_box, &out_token, &receipts)?;
+        if let Ok(receipts) = list_receipts(agent, server, &out_box, &out_token) {
+            chat.settle_outbox(&receipts)?;
+            if !receipts.is_empty() {
+                let _ = forget_receipts(agent, server, &out_box, &out_token, &receipts);
+            }
         }
     }
     if !deadline_passed(deadline) {
         if let Some(cursor) = chat.saw_to_publish() {
-            if post_saw(agent, server, &in_box, &in_token, cursor)? {
+            if let Ok(true) = post_saw(agent, server, &in_box, &in_token, cursor) {
                 chat.mark_saw_published(cursor)?;
             }
         }
-        if let Some(cursor) = get_saw(agent, server, &out_box, &out_token)? {
+        if let Ok(Some(cursor)) = get_saw(agent, server, &out_box, &out_token) {
             chat.raise_peer_saw(cursor)?;
+        }
+        if let Ok(true) = get_gone(agent, server, &in_box, &in_token) {
+            chat.mark_peer_gone()?;
         }
     }
     let now = now_secs();
     for (id, wire) in chat.due_uploads(now, false) {
         if deadline_passed(deadline) {
-            return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
+            break;
         }
-        let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
-        chat.mark_on_relay(&id, seq, until)?;
-        sent += 1;
+        match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+            Ok((seq, until)) => {
+                chat.mark_on_relay(&id, seq, until)?;
+                sent += 1;
+            }
+            Err(err) => chat.note_fail(&id, &err)?,
+        }
     }
     let mut fresh = false;
     if !deadline_passed(deadline) {
-        stamp_presence(agent, server, &out_box, &out_token)?;
-        let (is_fresh, online) = presence_of(agent, server, &in_box, &in_token)?;
-        fresh = is_fresh;
-        chat.set_peer_online(online)?;
+        let _ = stamp_presence(agent, server, &out_box, &out_token);
+        if let Ok((is_fresh, online)) = presence_of(agent, server, &in_box, &in_token) {
+            fresh = is_fresh;
+            chat.set_peer_online(online)?;
+        }
     }
     if fresh && !deadline_passed(deadline) {
         for (id, wire) in chat.due_uploads(now_secs(), true) {
             if deadline_passed(deadline) {
                 break;
             }
-            let (seq, until) = put_envelope(agent, server, &out_box, &out_token, &wire)?;
-            chat.mark_on_relay(&id, seq, until)?;
-            sent += 1;
+            match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+                Ok((seq, until)) => {
+                    chat.mark_on_relay(&id, seq, until)?;
+                    sent += 1;
+                }
+                Err(err) => chat.note_fail(&id, &err)?,
+            }
         }
     }
-    if deadline_passed(deadline) {
-        return Ok(json!({"ok": true, "sent": sent, "got": 0, "warning": chat.warning()}));
-    }
-    let envelopes = get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())?;
-    let mut got = 0;
-    let mut last = chat.last_seq();
-    for item in envelopes {
-        let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-        let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
-        let bytes = base64_decode(wire)?;
-        if !bytes.is_empty() {
-            chat.accept(&bytes)?;
-            got += 1;
-            ack_envelope(agent, server, &in_box, &in_token, seq)?;
+    if !deadline_passed(deadline) {
+        if let Ok(envelopes) = retry_busy(|| get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())) {
+            let mut last = chat.last_seq();
+            for item in envelopes {
+                let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+                let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
+                let bytes = base64_decode(wire)?;
+                if !bytes.is_empty() {
+                    chat.accept(&bytes)?;
+                    got += 1;
+                    if ack_envelope(agent, server, &in_box, &in_token, seq).is_err() {
+                        break;
+                    }
+                }
+                last = last.max(seq);
+            }
+            chat.set_last_seq(last)?;
         }
-        last = last.max(seq);
     }
-    chat.set_last_seq(last)?;
     chat.settle_outbox(&[])?;
-    Ok(json!({"ok": true, "sent": sent, "got": got, "warning": chat.warning()}))
+    Ok(poll_result(chat, sent, got, false))
+}
+
+fn poll_result(chat: &Chat, sent: u64, got: u64, drop_it: bool) -> Value {
+    json!({"ok": true, "sent": sent, "got": got, "drop": drop_it, "warning": chat.warning()})
+}
+
+fn remember_upload_failure(chat: &mut Chat, message: &str) -> Result<(), String> {
+    let ids: Vec<String> = chat.due_uploads(now_secs(), false).into_iter().map(|(id, _)| id).collect();
+    for id in ids {
+        chat.note_fail(&id, message)?;
+    }
+    Ok(())
+}
+
+/// A 503 is a fast answer, so one extra try stays inside this poll.
+/// A timeout is left for the next poll: retrying it would spend the whole deadline.
+fn retry_busy<T>(op: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    match op() {
+        Err(err) if err.contains("busy") => op(),
+        other => other,
+    }
 }
 
 pub fn health(agent: &ureq::Agent, server: &str) -> Result<bool, String> {
@@ -259,11 +303,58 @@ fn http_err(err: ureq::Error) -> String {
                 (401, _) => "The mailbox refused this phone.".into(),
                 (413, _) => "That note is larger than the mailbox allows.".into(),
                 (429, _) => "Too many tries. Wait a moment and Luar will retry.".into(),
+                (503, _) => "The mailbox is busy. The note stays on this phone and Luar will try again.".into(),
                 (_, "quota") => "The mailbox is full. The other phone needs to open Luar.".into(),
                 _ => format!("The mailbox answered {code}."),
             }
         }
         _ => "Luar cannot reach the mailbox. The note stays on this phone until it can.".into(),
+    }
+}
+
+pub fn post_gone(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<bool, String> {
+    let url = format!("{server}/v1/mailboxes/{}/gone", hex::encode(mailbox));
+    match agent.post(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).send_json(json!({})) {
+        Ok(response) => {
+            let _ = response.into_string().unwrap_or_default();
+            Ok(true)
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+fn get_gone(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32]) -> Result<bool, String> {
+    let url = format!("{server}/v1/mailboxes/{}/gone", hex::encode(mailbox));
+    match agent.get(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).call() {
+        Ok(response) => {
+            let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
+            Ok(parsed.get("gone").and_then(|v| v.as_bool()).unwrap_or(false))
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(err) => Err(http_err(err)),
+    }
+}
+
+/// `true` when the mailbox copy is gone and this phone may forget the note.
+/// `false` when the other phone already took it.
+pub fn withdraw(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u8; 32], digest: &str) -> Result<bool, String> {
+    let url = format!("{server}/v1/mailboxes/{}/withdraw", hex::encode(mailbox));
+    match agent.post(&url).set("Authorization", &format!("Bearer {}", hex::encode(token))).send_json(json!({"digest": digest})) {
+        Ok(response) => {
+            let parsed: Value = response.into_json().unwrap_or(Value::Null);
+            Ok(!parsed.get("kept").and_then(|v| v.as_bool()).unwrap_or(false))
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(true),
+        Err(ureq::Error::Status(409, response)) => {
+            let body = response.into_string().unwrap_or_default();
+            if body.contains("kept") {
+                Ok(false)
+            } else {
+                Err("The mailbox refused to take the note back.".into())
+            }
+        }
+        Err(err) => Err(http_err(err)),
     }
 }
 

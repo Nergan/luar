@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import '../format.dart';
 import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
@@ -16,13 +14,9 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
-  final _pin = TextEditingController();
   String version = '';
   String health = '';
-  String pinMessage = '';
-  bool locked = false;
   bool checking = true;
-  bool pinBusy = false;
 
   @override
   void initState() {
@@ -30,9 +24,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     WidgetsBinding.instance.addObserver(this);
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => version = info.version);
-    });
-    widget.session.hasPin().then((value) {
-      if (mounted) setState(() => locked = value);
     });
     _loadMailbox();
   }
@@ -47,36 +38,9 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     if (mounted) setState(() => checking = !paused);
   }
 
-  Future<void> _savePin() async {
-    final problem = pinRejection(_pin.text);
-    if (problem != null) {
-      setState(() => pinMessage = problem);
-      return;
-    }
-    setState(() {
-      pinBusy = true;
-      pinMessage = '';
-    });
-    try {
-      await widget.session.setPin(_pin.text.trim());
-      _pin.clear();
-      if (mounted) {
-        setState(() {
-          locked = true;
-          pinMessage = 'PIN saved. It only locks this phone.';
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => pinMessage = 'The PIN could not be saved. Try again.');
-    } finally {
-      if (mounted) setState(() => pinBusy = false);
-    }
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _pin.dispose();
     super.dispose();
   }
 
@@ -89,31 +53,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         children: [
           Text('Luar $version'),
           const SizedBox(height: 16),
-          const Text('A PIN only locks this phone. It does not recover chats, and there is no backup phrase.'),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _pin,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(8)],
-            decoration: const InputDecoration(labelText: 'PIN, 4 to 8 digits'),
-          ),
-          if (pinMessage.isNotEmpty) ...[const SizedBox(height: 8), Text(pinMessage)],
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: pinBusy ? null : _savePin,
-            child: Text(pinBusy ? 'Saving…' : 'Save PIN'),
-          ),
-          if (locked) ...[
-            const SizedBox(height: 8),
-            OutlinedButton(
-              onPressed: () async {
-                await widget.session.clearPin();
-                if (mounted) setState(() => locked = false);
-              },
-              child: const Text('Remove PIN'),
-            ),
-          ],
-          const SizedBox(height: 24),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Check the mailbox in the background'),

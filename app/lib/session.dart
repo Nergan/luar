@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -20,8 +19,6 @@ class Session extends ChangeNotifier {
   Uint8List key = Uint8List(0);
   bool ready = false;
   bool meeting = false;
-  bool unlocked = false;
-  String? pinError;
   String bootError = '';
   Future<Map<String, dynamic>>? _syncing;
 
@@ -30,8 +27,9 @@ class Session extends ChangeNotifier {
       final dir = await getApplicationSupportDirectory().timeout(const Duration(seconds: 8));
       root = dir.path;
       key = await _deviceKey().timeout(const Duration(seconds: 8));
-      final pin = await _storage.read(key: 'pin_hash').timeout(const Duration(seconds: 8));
-      unlocked = pin == null || pin.isEmpty;
+      try {
+        await _storage.delete(key: 'pin_hash').timeout(const Duration(seconds: 8));
+      } catch (_) {}
       var last = '';
       for (var attempt = 0; attempt < 60; attempt++) {
         Bridge? opened;
@@ -77,43 +75,6 @@ class Session extends ChangeNotifier {
     final fresh = Uint8List.fromList(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
     await _storage.write(key: 'device_key', value: base64Encode(fresh));
     return fresh;
-  }
-
-  Future<bool> hasPin() async {
-    final pin = await _storage.read(key: 'pin_hash');
-    return pin != null && pin.isNotEmpty;
-  }
-
-  Future<void> setPin(String pin) async {
-    final salt = base64Encode(List<int>.generate(16, (_) => Random.secure().nextInt(256)));
-    await _storage.write(key: 'pin_hash', value: '$salt:${_hash(pin, salt)}');
-    unlocked = true;
-    notifyListeners();
-  }
-
-  Future<void> clearPin() async {
-    await _storage.delete(key: 'pin_hash');
-    unlocked = true;
-    notifyListeners();
-  }
-
-  Future<bool> tryPin(String pin) async {
-    final stored = await _storage.read(key: 'pin_hash');
-    final parts = (stored ?? '').split(':');
-    final matches = parts.length == 2 && parts[1] == _hash(pin, parts[0]);
-    if (stored == null || matches) {
-      unlocked = true;
-      pinError = null;
-      notifyListeners();
-      return true;
-    }
-    pinError = 'That PIN does not match.';
-    notifyListeners();
-    return false;
-  }
-
-  String _hash(String pin, String salt) {
-    return sha256.convert(utf8.encode('luar-pin:$salt:$pin')).toString();
   }
 
   Future<Map<String, dynamic>> command(Map<String, dynamic> request) {

@@ -30,6 +30,9 @@ export interface Store {
   forgetReceipts(mailbox: string, writeToken: Uint8Array, digests: string[]): Promise<"ok" | "auth">;
   setSaw(mailbox: string, readToken: Uint8Array, cursor: number): Promise<"ok" | "auth">;
   getSaw(mailbox: string, writeToken: Uint8Array): Promise<number | "auth">;
+  setGone(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth">;
+  getGone(mailbox: string, readToken: Uint8Array): Promise<boolean | "auth">;
+  withdraw(mailbox: string, writeToken: Uint8Array, digest: string): Promise<"ok" | "auth" | "kept">;
   allow(key: string, limit: number, windowMs: number): Promise<boolean>;
   close(): Promise<void>;
 }
@@ -51,6 +54,7 @@ interface MemBox {
   byDigest: Map<string, number>;
   receipts: Map<string, number>;
   saw: number;
+  gone: boolean;
 }
 
 export class MemoryStore implements Store {
@@ -73,6 +77,7 @@ export class MemoryStore implements Store {
       byDigest: new Map(),
       receipts: new Map(),
       saw: 0,
+      gone: false,
     });
     return "created";
   }
@@ -172,6 +177,33 @@ export class MemoryStore implements Store {
     return box.saw;
   }
 
+  async setGone(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    box.gone = true;
+    return "ok";
+  }
+
+  async getGone(mailbox: string, readToken: Uint8Array): Promise<boolean | "auth"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.readHash, tokenHash(readToken))) return "auth";
+    return box.gone;
+  }
+
+  async withdraw(mailbox: string, writeToken: Uint8Array, digest: string): Promise<"ok" | "auth" | "kept"> {
+    const box = this.boxes.get(mailbox);
+    if (!box || !hashesEqual(box.writeHash, tokenHash(writeToken))) return "auth";
+    this.reap(box);
+    if (box.receipts.has(digest)) return "kept";
+    const seq = box.byDigest.get(digest);
+    if (seq === undefined) return "ok";
+    const row = box.rows.get(seq);
+    box.rows.delete(seq);
+    box.byDigest.delete(digest);
+    if (row) box.used = Math.max(0, box.used - row.sizeClass);
+    return "ok";
+  }
+
   async allow(key: string, limit: number, windowMs: number): Promise<boolean> {
     const now = Date.now();
     const row = this.limits.get(key);
@@ -234,6 +266,7 @@ interface MailboxDoc {
   createdAt?: Date;
   seenAt?: Date;
   saw?: number;
+  gone?: boolean;
 }
 
 interface ReceiptDoc {
@@ -503,6 +536,36 @@ export class MongoStore implements Store {
     const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
     if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
     return box.saw ?? 0;
+  }
+
+  async setGone(mailbox: string, writeToken: Uint8Array): Promise<"ok" | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $set: { gone: true } });
+    return "ok";
+  }
+
+  async getGone(mailbox: string, readToken: Uint8Array): Promise<boolean | "auth"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.readHash), tokenHash(readToken))) return "auth";
+    return box.gone === true;
+  }
+
+  async withdraw(mailbox: string, writeToken: Uint8Array, digest: string): Promise<"ok" | "auth" | "kept"> {
+    const db = await this.db();
+    const box = await db.collection<MailboxDoc>("mailboxes").findOne({ _id: mailbox });
+    if (!box || !hashesEqual(bytesOf(box.writeHash), tokenHash(writeToken))) return "auth";
+    if (!/^[0-9a-f]{64}$/.test(digest)) return "ok";
+    const receipt = await db.collection<ReceiptDoc>("receipts").findOne({ mailboxId: mailbox, digest, expiresAt: { $gt: new Date() } });
+    if (receipt) return "kept";
+    const row = await db.collection<EnvelopeDoc>("envelopes").findOne({ mailboxId: mailbox, digest });
+    if (!row) return "ok";
+    await db.collection<EnvelopeDoc>("envelopes").deleteOne({ mailboxId: mailbox, seq: row.seq });
+    await db.collection<ChunkDoc>("chunks").deleteMany({ mailboxId: mailbox, seq: row.seq });
+    await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $inc: { used: -row.sizeClass } });
+    return "ok";
   }
 
   async allow(key: string, limit: number, windowMs: number): Promise<boolean> {

@@ -90,9 +90,14 @@ class BalanceBar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            height: 8,
+            height: 10,
             width: double.infinity,
-            decoration: BoxDecoration(color: ink, border: Border.all(color: lime)),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: ink,
+              borderRadius: luarRadius,
+              border: Border.all(color: lime, width: 2),
+            ),
             child: fill <= 0
                 ? null
                 : Align(
@@ -430,39 +435,77 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
   }
 }
 
-/// [text] with a dot count that walks from one to three.
-class TrailingDots extends StatefulWidget {
-  const TrailingDots({super.key, required this.text, this.style, this.align = TextAlign.center});
+/// [text] stays put. Three dots fade in a slot that is always wide enough for all of them.
+class WaitingDots extends StatefulWidget {
+  const WaitingDots({super.key, required this.text, this.style});
   final String text;
   final TextStyle? style;
-  final TextAlign align;
 
   @override
-  State<TrailingDots> createState() => _TrailingDotsState();
+  State<WaitingDots> createState() => _WaitingDotsState();
 }
 
-class _TrailingDotsState extends State<TrailingDots> {
-  Timer? _timer;
-  int _count = 1;
+class _WaitingDotsState extends State<WaitingDots> with SingleTickerProviderStateMixin {
+  late final AnimationController _play;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(milliseconds: 400), (_) {
-      if (!mounted) return;
-      setState(() => _count = _count == 3 ? 1 : _count + 1);
-    });
+    _play = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _play.dispose();
     super.dispose();
+  }
+
+  double _opacity(int index) {
+    final local = (_play.value + 1 - index / 3) % 1;
+    return local < 0.45 ? 1 : 0.2;
   }
 
   @override
   Widget build(BuildContext context) {
-    return Text('${widget.text}${'.' * _count}', textAlign: widget.align, style: widget.style);
+    final style = widget.style ?? DefaultTextStyle.of(context).style;
+    final font = style.fontSize ?? 16;
+    final color = style.color ?? DefaultTextStyle.of(context).style.color ?? lime;
+    final dot = font * 0.22;
+    final gap = dot * 0.9;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Text(widget.text, style: style),
+        SizedBox(width: dot + 2),
+        SizedBox(
+          width: dot * 3 + gap * 2,
+          height: font,
+          child: AnimatedBuilder(
+            animation: _play,
+            builder: (context, _) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < 3; i++)
+                    Padding(
+                      padding: EdgeInsets.only(right: i == 2 ? 0 : gap),
+                      child: Opacity(
+                        opacity: _opacity(i),
+                        child: Container(
+                          width: dot,
+                          height: dot,
+                          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -539,7 +582,7 @@ Future<bool> confirmForgetChat(BuildContext context, String name) {
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Delete this chat?'),
-      content: Text('$who stays on the other phone. This phone forgets it.'),
+      content: Text('$who leaves this phone now. The other phone keeps the chat until someone there opens it and sees that it was deleted.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
         TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),

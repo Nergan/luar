@@ -43,13 +43,13 @@ void main() {
     expect(dead.border!.top.color, lime);
   });
 
-  testWidgets('the nearby line grows an ellipsis', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: TrailingDots(text: 'Looking for another Luar nearby'))));
-    expect(find.text('Looking for another Luar nearby.'), findsOneWidget);
+  testWidgets('the nearby line keeps its place while the dots move', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: WaitingDots(text: 'Looking for another Luar nearby')))));
+    expect(find.text('Looking for another Luar nearby'), findsOneWidget);
+    expect(find.textContaining('nearby.'), findsNothing);
+    final first = tester.getTopLeft(find.text('Looking for another Luar nearby'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Looking for another Luar nearby..'), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Looking for another Luar nearby...'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Looking for another Luar nearby')), first);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

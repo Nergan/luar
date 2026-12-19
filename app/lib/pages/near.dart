@@ -55,6 +55,8 @@ class _NearPageState extends State<NearPage> {
   bool committing = false;
   bool saved = false;
   bool opened = false;
+  bool _declined = false;
+  bool _returning = false;
   Uint8List? mine;
   Uint8List? peerEntropy;
   Uint8List? localHash;
@@ -154,8 +156,19 @@ class _NearPageState extends State<NearPage> {
       case NearPacket(:final message):
         _onPacket(message);
       case NearDown(:final reason):
+        if (_declined || _returning) return;
         _stop(reason);
     }
+  }
+
+  Future<void> _backToPhones() async {
+    if (_returning) return;
+    _returning = true;
+    _declined = true;
+    repeat = null;
+    if (mounted) setState(() => phase = _Phase.browse);
+    await link.resumeBrowse();
+    _returning = false;
   }
 
   void _onPacket(NearMsg message) {
@@ -164,7 +177,7 @@ class _NearPageState extends State<NearPage> {
         if (nick.isNotEmpty) peerName = nick;
         _enterSizing(ceiling);
       case DeclineMsg():
-        _stop('They declined.');
+        unawaited(_backToPhones());
       case BusyMsg():
         _stop('They are already meeting someone.');
       case SizeMsg(:final bytes):
@@ -200,6 +213,7 @@ class _NearPageState extends State<NearPage> {
   Future<void> _request(NearPeer peer) async {
     role = 0;
     peerName = peer.name;
+    _declined = false;
     repeat = null;
     setState(() => phase = _Phase.waiting);
     await link.request(peer, nick: nick, ceiling: localCeiling, conv: convBytes);
@@ -504,7 +518,7 @@ class _NearPageState extends State<NearPage> {
     return Scaffold(
       appBar: AppBar(title: Text(waiting ? 'Waiting' : 'Nearby')),
       body: waiting
-          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: TrailingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20))))
+          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: WaitingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20))))
           : phase == _Phase.radio
               ? Center(
                   child: Padding(
@@ -527,7 +541,7 @@ class _NearPageState extends State<NearPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const TrailingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20)),
+                            const WaitingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20)),
                             if (hint.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
