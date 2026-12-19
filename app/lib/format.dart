@@ -103,10 +103,25 @@ String meetingTime(int seconds) {
 const meetingPair = 256 * 1024;
 const meetingCap = 25 * 1024 * 1024;
 
+/// Source symbols in one 64 KB block, plus repairs. Matches `symbols_per_segment`.
+const symbolsPerSegment = 99;
+
+/// How much of the pad the scanner has gathered. Block completions win over a
+/// symbol count that finished a block early.
+double recoveredFraction(int done, int total, int symbols) {
+  if (total <= 0) return 0;
+  final bySymbols = symbols / (total * symbolsPerSegment);
+  final byBlocks = done / total;
+  final value = bySymbols > byBlocks ? bySymbols : byBlocks;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+
 /// Matches `estimate_secs` in the core: one symbol stays up for about 320 ms.
 int meetingSeconds(int bytes) {
   final segments = 1 + bytes ~/ (64 * 1024);
-  return segments * 160 * 320 ~/ 1000 + 15;
+  return segments * symbolsPerSegment * 320 ~/ 1000 + 15;
 }
 
 /// Almost all free space, with a fifth held back (and at most 256 MB), then

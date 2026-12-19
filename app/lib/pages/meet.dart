@@ -39,7 +39,6 @@ class _MeetPageState extends State<MeetPage> {
   int ceiling = meetingCap;
   int chosen = 1024 * 1024;
   int free = 0;
-  int seconds = 0;
   CameraController? camera;
   Timer? pump;
   Timer? frames;
@@ -51,6 +50,9 @@ class _MeetPageState extends State<MeetPage> {
   int symbols = 0;
   int round = 0;
   int segment = 0;
+  int holdMs = 280;
+  double meter = 0;
+  String notice = '';
   List<int> liveModules = const [];
   int liveWidth = 0;
   _Look look = _Look.pad;
@@ -140,7 +142,6 @@ class _MeetPageState extends State<MeetPage> {
     widget.session.setMeeting(true);
     setState(() {
       chosen = (summary['bytes'] as num?)?.toInt() ?? chosen;
-      seconds = (summary['seconds'] as num?)?.toInt() ?? meetingSeconds(chosen);
       total = 1 + chosen ~/ (64 * 1024);
     });
     frames = Timer.periodic(const Duration(milliseconds: 80), (_) {
@@ -169,7 +170,6 @@ class _MeetPageState extends State<MeetPage> {
     widget.session.setMeeting(true);
     setState(() {
       chosen = (reply['bytes'] as num?)?.toInt() ?? chosen;
-      seconds = (reply['seconds'] as num?)?.toInt() ?? meetingSeconds(chosen);
       total = (reply['total'] as num?)?.toInt() ?? (1 + chosen ~/ (64 * 1024));
       done = 0;
       symbols = 0;
@@ -260,7 +260,16 @@ class _MeetPageState extends State<MeetPage> {
     if (!mounted || closing) return;
     if (result.failed) {
       closing = true;
-      setState(() => error = result.error.isEmpty ? 'The meeting stopped.' : result.error);
+      final text = result.error.isEmpty ? 'The meeting stopped.' : result.error;
+      setState(() {
+        if (text.contains('same mark')) {
+          notice = text;
+          error = '';
+        } else {
+          error = text;
+          notice = '';
+        }
+      });
       unawaited(_stopCamera());
       return;
     }
@@ -269,6 +278,7 @@ class _MeetPageState extends State<MeetPage> {
         if (result.total > 0) total = result.total;
         done = result.done;
         symbols = result.symbols;
+        meter = recoveredFraction(done, total, symbols);
       });
       if (result.complete) {
         closing = true;
@@ -371,6 +381,7 @@ class _MeetPageState extends State<MeetPage> {
         segment = frame.segment;
         total = frame.total;
         round = frame.round;
+        meter = frame.round > 0 ? 1 : frame.part / 1000;
       });
     } catch (_) {
       // The previous code stays up. The next tick tries again.
@@ -442,58 +453,79 @@ class _MeetPageState extends State<MeetPage> {
     final caption = switch (phase) {
       _Phase.holdCheck => 'Hold this still. When their screen shows a saved mark, scan it. The chat is not written on this phone yet.',
       _Phase.holdKept => 'This phone has saved the pad. Keep this up until their chat opens.',
-      _ => 'Keep this facing their camera. Nothing is saved until you scan their check.',
+      _ => '',
     };
-    final count = switch (phase) {
-      _Phase.show => total == 0 ? 'Mixing the pad…' : 'Showing ${segment + 1} of $total · lap ${round + 1}',
-      _ => bytesLabel(chosen),
-    };
-    return Scaffold(
-      backgroundColor: ink,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(padding: const EdgeInsets.all(16), child: Text(caption, style: const TextStyle(color: lime))),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: liveWidth == 0
-                    ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
-                    : QrView(modules: liveModules, width: liveWidth),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                children: [
-                  Text(count, style: const TextStyle(color: lime)),
-                  if (seconds > 0 && phase == _Phase.show) ...[
-                    const SizedBox(height: 4),
-                    Text(meetingTime(seconds), style: const TextStyle(color: lime, fontSize: 12)),
-                  ],
+    final pace = ((800 - holdMs) / (800 - 160)).clamp(0.0, 1.0);
+    return EdgeProgress(
+      progress: meter,
+      child: Scaffold(
+        backgroundColor: ink,
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
+            child: Column(
+              children: [
+                Expanded(
+                  child: liveWidth == 0
+                      ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
+                      : QrView(modules: liveModules, width: liveWidth),
+                ),
+                if (caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  if (phase == _Phase.show && total > 0)
-                    FilledButton(onPressed: () => _openCamera(_Look.check), child: const Text('Scan their check')),
-                  if (phase == _Phase.holdCheck)
-                    FilledButton(onPressed: () => _openCamera(_Look.kept), child: const Text('Scan their saved mark')),
-                  if (phase == _Phase.holdKept)
-                    FilledButton(
-                      onPressed: () {
-                        widget.session.setMeeting(false);
-                        _openChat(matchedConv, matchedName);
-                      },
-                      child: const Text('Open the chat'),
-                    ),
-                  if (error.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(error, style: const TextStyle(color: lime)),
-                  ],
-                  const SizedBox(height: 8),
-                  OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                  Text(caption, style: const TextStyle(color: lime)),
                 ],
-              ),
+                if (phase == _Phase.show) ...[
+                  const SizedBox(height: 4),
+                  Text('Each code stays ${(holdMs / 1000).toStringAsFixed(2)} s', style: const TextStyle(color: lime, fontSize: 12)),
+                  SliderTheme(
+                    data: const SliderThemeData(
+                      activeTrackColor: lime,
+                      inactiveTrackColor: ink,
+                      thumbColor: lime,
+                      overlayColor: ink,
+                      trackHeight: 4,
+                    ),
+                    child: Slider(
+                      min: 0,
+                      max: 1,
+                      value: pace,
+                      onChanged: (next) {
+                        final ms = (800 - next * (800 - 160)).round();
+                        setState(() => holdMs = ms);
+                        unawaited(widget.session.command({'op': 'set_hold', 'ms': ms}));
+                      },
+                    ),
+                  ),
+                  const Row(
+                    children: [
+                      Text('Slower', style: TextStyle(color: lime, fontSize: 12)),
+                      Spacer(),
+                      Text('Faster', style: TextStyle(color: lime, fontSize: 12)),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 8),
+                if (phase == _Phase.show && total > 0)
+                  FilledButton(onPressed: () => _openCamera(_Look.check), child: const Text('Scan their check')),
+                if (phase == _Phase.holdCheck)
+                  FilledButton(onPressed: () => _openCamera(_Look.kept), child: const Text('Scan their saved mark')),
+                if (phase == _Phase.holdKept)
+                  FilledButton(
+                    onPressed: () {
+                      widget.session.setMeeting(false);
+                      _openChat(matchedConv, matchedName);
+                    },
+                    child: const Text('Open the chat'),
+                  ),
+                if (error.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(error, style: const TextStyle(color: lime)),
+                ],
+                const SizedBox(height: 8),
+                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -501,53 +533,34 @@ class _MeetPageState extends State<MeetPage> {
 
   Widget _camera() {
     final preview = camera;
-    final caption = switch (phase) {
-      _Phase.scanCheck => 'Looking for their check',
-      _Phase.scanKept => 'Looking for their saved mark',
-      _ => 'Saved $done of $total · $symbols symbols',
-    };
-    final ready = preview != null && preview.value.isInitialized;
-    final turned = ready ? preview.value.deviceOrientation : DeviceOrientation.portraitUp;
+    final live = preview != null && preview.value.isInitialized && notice.isEmpty ? preview : null;
+    final turned = live?.value.deviceOrientation ?? DeviceOrientation.portraitUp;
     final landscape = turned == DeviceOrientation.landscapeLeft || turned == DeviceOrientation.landscapeRight;
-    final buffer = ready ? preview.value.aspectRatio : 0.0;
+    final buffer = live?.value.aspectRatio ?? 0.0;
     final picture = buffer <= 0 ? 1.0 : (landscape ? buffer : 1 / buffer);
-    return Scaffold(
-      backgroundColor: ink,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (ready) Positioned.fill(child: FrameCover(aspect: picture, child: CameraPreview(preview))),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 24 + MediaQuery.paddingOf(context).bottom,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: ink,
-                borderRadius: luarRadius,
-                border: Border.all(color: lime, width: 2),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    Text(caption, style: const TextStyle(color: lime, fontSize: 18)),
-                    if (phase == _Phase.scan) ...[
-                      const SizedBox(height: 4),
-                      const Text('This stays in memory until you scan their saved mark.', style: TextStyle(color: lime, fontSize: 12)),
-                    ],
-                    if (error.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(error, style: const TextStyle(color: lime)),
-                    ],
-                    const SizedBox(height: 8),
-                    OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-                  ],
-                ),
+    return EdgeProgress(
+      progress: meter,
+      child: Scaffold(
+        backgroundColor: ink,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (live != null) Positioned.fill(child: FrameCover(aspect: picture, child: CameraPreview(live))),
+            if (notice.isNotEmpty) Center(child: CalmNotice(text: notice)),
+            if (error.isNotEmpty && notice.isEmpty)
+              Center(child: Padding(padding: const EdgeInsets.all(28), child: Text(error, textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)))),
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: 28 + MediaQuery.paddingOf(context).bottom,
+              child: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: lime, foregroundColor: ink),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

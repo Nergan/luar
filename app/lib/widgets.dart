@@ -20,7 +20,7 @@ class QrView extends StatelessWidget {
       child: ColoredBox(
         color: light,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(4),
           child: AspectRatio(
             aspectRatio: 1,
             child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
@@ -228,15 +228,16 @@ class PadSlider extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        SizedBox(height: 36, child: _TickRow(maxBytes: maxBytes)),
+        SizedBox(height: 36, child: _TickRow(maxBytes: maxBytes, onChanged: onChanged)),
       ],
     );
   }
 }
 
 class _TickRow extends StatelessWidget {
-  const _TickRow({required this.maxBytes});
+  const _TickRow({required this.maxBytes, required this.onChanged});
   final int maxBytes;
+  final ValueChanged<int> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -254,16 +255,131 @@ class _TickRow extends StatelessWidget {
           marks.add(Positioned(
             left: (x - 28).clamp(0.0, limit).toDouble(),
             width: 56,
-            child: Column(
-              children: [
-                Container(width: 2, height: 8, color: lime),
-                if (showLabel) Text(bytesLabel(tick), style: const TextStyle(fontSize: 10), textAlign: TextAlign.center),
-              ],
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => onChanged(tick),
+              child: Column(
+                children: [
+                  Container(width: 2, height: 8, color: lime),
+                  if (showLabel) Text(bytesLabel(tick), style: const TextStyle(fontSize: 10), textAlign: TextAlign.center),
+                ],
+              ),
             ),
           ));
         }
         return Stack(clipBehavior: Clip.none, children: marks);
       },
+    );
+  }
+}
+
+/// A thick stroke that starts at the top center and walks clockwise around
+/// the screen. [progress] is 0 to 1.
+class EdgeProgress extends StatelessWidget {
+  const EdgeProgress({super.key, required this.progress, required this.child});
+  final double progress;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      foregroundPainter: _EdgePainter(progress.clamp(0.0, 1.0), MediaQuery.paddingOf(context)),
+      child: child,
+    );
+  }
+}
+
+class _EdgePainter extends CustomPainter {
+  _EdgePainter(this.progress, this.padding);
+  final double progress;
+  final EdgeInsets padding;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0 || size.width <= 20 || size.height <= 20) return;
+    const thickness = 18.0;
+    final loop = edgeLoop(size, thickness / 2, padding);
+    if (loop.computeMetrics().isEmpty) return;
+    final metric = loop.computeMetrics().first;
+    final walked = metric.extractPath(0, metric.length * progress);
+    canvas.drawPath(
+      walked,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = thickness
+        ..strokeCap = StrokeCap.butt
+        ..color = lime,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _EdgePainter old) => old.progress != progress || old.padding != padding;
+}
+
+Path edgeLoop(Size size, double inset, [EdgeInsets padding = EdgeInsets.zero]) {
+  final left = inset + padding.left;
+  final top = inset + padding.top;
+  final right = size.width - inset - padding.right;
+  final bottom = size.height - inset - padding.bottom;
+  final mid = size.width / 2;
+  return Path()
+    ..moveTo(mid, top)
+    ..lineTo(right, top)
+    ..lineTo(right, bottom)
+    ..lineTo(left, bottom)
+    ..lineTo(left, top)
+    ..lineTo(mid, top);
+}
+
+/// A centered note for an ordinary mismatch, faded in rather than flashed as a fault.
+class CalmNotice extends StatefulWidget {
+  const CalmNotice({super.key, required this.text});
+  final String text;
+
+  @override
+  State<CalmNotice> createState() => _CalmNoticeState();
+}
+
+class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateMixin {
+  late final AnimationController _enter;
+  late final Animation<double> _curve;
+  late final Animation<Offset> _slide;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(vsync: this, duration: const Duration(milliseconds: 480))..forward();
+    _curve = CurvedAnimation(parent: _enter, curve: Curves.easeOutCubic);
+    _slide = Tween<Offset>(begin: const Offset(0, 0.05), end: Offset.zero).animate(_curve);
+  }
+
+  @override
+  void dispose() {
+    _enter.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _curve,
+      child: SlideTransition(
+        position: _slide,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: ink,
+              borderRadius: luarRadius,
+              border: Border.all(color: lime, width: 2),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text(widget.text, textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

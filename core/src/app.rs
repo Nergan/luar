@@ -179,7 +179,7 @@ impl Core {
         self.scan.reset();
     }
 
-    pub fn next_qr(&self, out: &mut [u8]) -> Result<(i32, i32, i32, i32), String> {
+    pub fn next_qr(&self, out: &mut [u8]) -> Result<(i32, i32, i32, i32, i32), String> {
         let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
         let Ritual::Show(show) = &mut inner.ritual else {
             return Err("Nothing is being shown.".into());
@@ -189,7 +189,7 @@ impl Core {
             return Err("The QR buffer is too small.".into());
         }
         out[..tick.modules.len()].copy_from_slice(&tick.modules);
-        Ok((tick.width as i32, tick.segment as i32, tick.total as i32, tick.round as i32))
+        Ok((tick.width as i32, tick.segment as i32, tick.total as i32, tick.round as i32, tick.part as i32))
     }
 
     pub fn ingest_luma(&self, luma: &[u8], width: i32, height: i32, stride: i32) -> Result<(i32, i32, i32), String> {
@@ -419,6 +419,14 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
         "cancel" => {
             inner.ritual = Ritual::Idle;
             Ok(json!({"ok": true}))
+        }
+        "set_hold" => {
+            let Ritual::Show(show) = &mut inner.ritual else {
+                return Err("Nothing is being shown.".into());
+            };
+            let ms = request.get("ms").and_then(|v| v.as_u64()).unwrap_or(SYMBOL_HOLD_MS);
+            show.set_hold(ms);
+            Ok(json!({"ok": true, "ms": ms.clamp(160, 800)}))
         }
         "presets" => Ok(json!({
             "ok": true,

@@ -33,7 +33,7 @@ class Session extends ChangeNotifier {
       final pin = await _storage.read(key: 'pin_hash').timeout(const Duration(seconds: 8));
       unlocked = pin == null || pin.isEmpty;
       var last = '';
-      for (var attempt = 0; attempt < 15; attempt++) {
+      for (var attempt = 0; attempt < 60; attempt++) {
         Bridge? opened;
         try {
           opened = Bridge.open(root, key);
@@ -51,6 +51,10 @@ class Session extends ChangeNotifier {
             notifyListeners();
             await closeThisWindow();
             return;
+          }
+          if (attempt == 8 && bootError.isEmpty) {
+            bootError = openFailure(last);
+            notifyListeners();
           }
           await Future<void>.delayed(const Duration(milliseconds: 400));
         }
@@ -166,7 +170,7 @@ class Session extends ChangeNotifier {
 
   String openFailure(String detail) {
     if (detail.contains('already running')) {
-      return 'Luar is busy finishing a background check. Open it again in a moment.';
+      return 'Luar is busy finishing a background check.';
     }
     return 'Luar could not open its private files.';
   }

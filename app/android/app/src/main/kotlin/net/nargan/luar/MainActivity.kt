@@ -3,6 +3,7 @@ package net.nargan.luar
 import android.app.ActivityManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -10,6 +11,48 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        val previous = live
+        live = this
+        super.onCreate(savedInstanceState)
+        // The installer "Open" button and a restored task can both appear.
+        // Keep the one the person just opened and remove the other.
+        if (previous != null && previous !== this && !previous.isFinishing && !previous.isChangingConfigurations) {
+            previous.finishAndRemoveTask()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        closeOlderCopies()
+    }
+
+    override fun onDestroy() {
+        if (live === this) live = null
+        super.onDestroy()
+    }
+
+    // A second process does not share [live]. Keep the newest task that still
+    // has an activity, and let the older one close itself.
+    private fun closeOlderCopies() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val tasks = manager.appTasks.filter { it.taskInfo.numActivities > 0 }
+        if (tasks.size <= 1) return
+        var newest = taskId
+        for (task in tasks) {
+            val id = task.taskInfo.taskId
+            if (id > newest) newest = id
+        }
+        if (taskId != newest) {
+            finishAndRemoveTask()
+            return
+        }
+        for (task in tasks) {
+            if (task.taskInfo.taskId != taskId) task.finishAndRemoveTask()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "net.nargan.luar/install")
@@ -21,7 +64,12 @@ class MainActivity : FlutterActivity() {
                 }
                 if (call.method == "otherWindow") {
                     val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-                    result.success(manager.appTasks.size > 1)
+                    val count = if (Build.VERSION.SDK_INT >= 29) {
+                        manager.appTasks.count { it.taskInfo.numActivities > 0 }
+                    } else {
+                        manager.appTasks.size
+                    }
+                    result.success(count > 1)
                     return@setMethodCallHandler
                 }
                 if (call.method == "close") {
@@ -53,5 +101,9 @@ class MainActivity : FlutterActivity() {
                     result.error("install", "Android did not open the package installer.", error.message)
                 }
             }
+    }
+
+    companion object {
+        private var live: MainActivity? = null
     }
 }

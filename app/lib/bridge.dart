@@ -7,12 +7,13 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 class QrFrame {
-  const QrFrame({required this.width, required this.modules, required this.segment, required this.total, required this.round});
+  const QrFrame({required this.width, required this.modules, required this.segment, required this.total, required this.round, required this.part});
   final int width;
   final Uint8List modules;
   final int segment;
   final int total;
   final int round;
+  final int part;
 }
 
 class ScanPoll {
@@ -89,14 +90,15 @@ class Bridge {
 
   Future<QrFrame?> nextFrame() async {
     final value = await _lane.send('frame');
-    if (value is! List || value.length < 5) return null;
-    final modules = value[4];
+    if (value is! List || value.length < 6) return null;
+    final modules = value[5];
     if (modules is! Uint8List || modules.isEmpty) return null;
     return QrFrame(
       width: (value[0] as num).toInt(),
       segment: (value[1] as num).toInt(),
       total: (value[2] as num).toInt(),
       round: (value[3] as num).toInt(),
+      part: (value[4] as num).toInt(),
       modules: modules,
     );
   }
@@ -261,16 +263,18 @@ Object frameMessage(DynamicLibrary lib, int core) {
   final segment = calloc<Int32>();
   final total = calloc<Int32>();
   final round = calloc<Int32>();
+  final part = calloc<Int32>();
   try {
-    final count = next(Pointer<Void>.fromAddress(core), modules, cap, width, segment, total, round);
+    final count = next(Pointer<Void>.fromAddress(core), modules, cap, width, segment, total, round, part);
     if (count <= 0) return 'null';
-    return <Object?>[width.value, segment.value, total.value, round.value, Uint8List.fromList(modules.asTypedList(count))];
+    return <Object?>[width.value, segment.value, total.value, round.value, part.value, Uint8List.fromList(modules.asTypedList(count))];
   } finally {
     calloc.free(modules);
     calloc.free(width);
     calloc.free(segment);
     calloc.free(total);
     calloc.free(round);
+    calloc.free(part);
   }
 }
 
@@ -297,8 +301,8 @@ typedef _CloseC = Void Function(Pointer<Void>);
 typedef _CloseD = void Function(Pointer<Void>);
 typedef _CmdC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Pointer<Uint8>, IntPtr);
 typedef _CmdD = int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint8>, int);
-typedef _FrameC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>);
-typedef _FrameD = int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>);
+typedef _FrameC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>);
+typedef _FrameD = int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>);
 typedef _SubmitC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Int32, Int32, Int32, Int32, Int32);
 typedef _SubmitD = int Function(Pointer<Void>, Pointer<Uint8>, int, int, int, int, int, int);
 typedef _PollC = Int32 Function(Pointer<Void>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, IntPtr);

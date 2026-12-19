@@ -107,22 +107,24 @@ pub unsafe extern "C" fn luar_next_frame(
     segment: *mut c_int,
     total: *mut c_int,
     round: *mut c_int,
+    part: *mut c_int,
 ) -> c_int {
     let core = match ok_core(core) {
         Ok(core) => core,
         Err(code) => return code,
     };
-    if modules.is_null() || width.is_null() || segment.is_null() || total.is_null() || round.is_null() {
+    if modules.is_null() || width.is_null() || segment.is_null() || total.is_null() || round.is_null() || part.is_null() {
         return -1;
     }
     let buffer = unsafe { slice::from_raw_parts_mut(modules, cap) };
     match core.next_qr(buffer) {
-        Ok((w, seg, tot, rnd)) => {
+        Ok((w, seg, tot, rnd, shown)) => {
             unsafe {
                 *width = w;
                 *segment = seg;
                 *total = tot;
                 *round = rnd;
+                *part = shown;
             }
             (w as usize).saturating_mul(w as usize) as c_int
         }

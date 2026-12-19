@@ -183,6 +183,7 @@ pub struct Showing {
     conv: [u8; 16],
     refill: bool,
     nick: String,
+    hold_ms: u64,
     held: Option<(Instant, QrTick)>,
 }
 
@@ -193,6 +194,8 @@ pub struct QrTick {
     pub segment: usize,
     pub total: usize,
     pub round: u32,
+    /// Thousandths of the pad shown on this first lap. 1000 once a lap has finished.
+    pub part: u32,
 }
 
 impl Showing {
@@ -223,8 +226,13 @@ impl Showing {
             conv,
             refill,
             nick,
+            hold_ms: SYMBOL_HOLD_MS,
             held: None,
         })
+    }
+
+    pub fn set_hold(&mut self, ms: u64) {
+        self.hold_ms = ms.clamp(160, 800);
     }
 
     pub fn our_nick(&self) -> &str {
@@ -257,7 +265,8 @@ impl Showing {
                 source.push(packet.serialize());
             }
         }
-        let pass = (source.len() + source.len() / 5 + 2).max(1) as u32;
+        // A one-symbol header would otherwise flash past before the camera starts.
+        let pass = (source.len() as u32 + source.len() as u32 / 5 + 2).max(8);
         self.live = Some(LiveSegment { encoder, source, transfer_len: data.len() as u32, pass });
         self.packet_i = 0;
     }
@@ -319,15 +328,31 @@ impl Showing {
     /// fast timer cannot outrun the camera.
     pub fn next_qr(&mut self) -> Result<QrTick, String> {
         if let Some((at, tick)) = &self.held {
-            if at.elapsed() < Duration::from_millis(SYMBOL_HOLD_MS) {
+            if at.elapsed() < Duration::from_millis(self.hold_ms) {
                 return Ok(tick.clone());
             }
         }
         let frame = self.next_frame_bytes()?;
         let (width, modules) = qr::encode_modules(&frame, QR_VERSION)?;
-        let tick = QrTick { width, modules, segment: self.emitted, total: self.total, round: self.rounds };
+        let tick = QrTick { width, modules, segment: self.emitted, total: self.total, round: self.rounds, part: self.shown_part() };
         self.held = Some((Instant::now(), tick.clone()));
         Ok(tick)
+    }
+
+    fn shown_part(&self) -> u32 {
+        if self.rounds > 0 || self.total == 0 {
+            return 1000;
+        }
+        // When a segment just closed, `live` is gone and `segment` already
+        // points at the next one. Using the stale packet index would jump
+        // the meter forward and then back.
+        let Some(live) = self.live.as_ref() else {
+            return ((self.segment as u64 * 1000) / self.total as u64).min(1000) as u32;
+        };
+        let pass = u64::from(live.pass.max(1));
+        let into = (u64::from(self.packet_i) * 1000 / pass).min(1000);
+        let whole = (self.segment as u64 * 1000 + into) / self.total as u64;
+        whole.min(1000) as u32
     }
 
     pub fn accept_check(&self, bytes: &[u8]) -> Result<String, String> {
@@ -440,7 +465,7 @@ impl Receiving {
         };
         if total != self.size {
             return Err(format!(
-                "This phone set aside {}. The other phone set aside {}. Set both sliders to the same amount and start again.",
+                "These phones picked different amounts. This one set aside {}. The other set aside {}. Set both sliders to the same mark, then start again.",
                 amount(self.size),
                 amount(total),
             ));
@@ -451,7 +476,7 @@ impl Receiving {
             Some(_) => {}
         }
         if mtu != MTU {
-            return Ok(self.progress());
+            return Err("This code is from a different Luar. Update both phones and start again.".into());
         }
         let index = segment as usize;
         if index >= self.parts.len() || self.parts[index].is_some() {
@@ -645,6 +670,25 @@ mod tests {
         let second = show.next_qr().unwrap();
         assert_eq!(first.modules, second.modules);
         assert_eq!(first.segment, second.segment);
+        show.set_hold(160);
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        let third = show.next_qr().unwrap();
+        assert_ne!(first.modules, third.modules);
+        assert!(third.part >= first.part);
+    }
+
+    #[test]
+    fn a_full_block_symbol_fits_the_code() {
+        let mut show = Showing::start(256 * 1024, b"fit", "", [0u8; 16], 0).unwrap();
+        let mut frame = Vec::new();
+        for _ in 0..40 {
+            frame = show.next_frame_bytes().unwrap();
+            if frame.len() > 1000 {
+                break;
+            }
+        }
+        assert_eq!(frame.len(), 854, "a full symbol should fill the code, got {} bytes", frame.len());
+        assert!(qr::encode_modules(&frame, QR_VERSION).is_ok(), "a {} byte symbol did not fit", frame.len());
     }
 
     #[test]

@@ -102,10 +102,55 @@ void main() {
     expect(meetingCeiling(0), 25 * 1024 * 1024);
     expect(meetingCeiling(200 * 1024), 0);
     expect(meetingCeiling(25 * 1024 * 1024), 20 * 1024 * 1024);
-    expect(meetingSeconds(256 * 1024), 271);
-    expect(meetingSeconds(5 * 1024 * 1024), 4162);
+    expect(symbolsPerSegment, 99);
+    expect(meetingSeconds(256 * 1024), 173);
+    expect(meetingSeconds(5 * 1024 * 1024), 2581);
+    expect(recoveredFraction(0, 5, 0), 0);
+    expect(recoveredFraction(0, 5, 99), closeTo(0.2, 0.001));
+    expect(recoveredFraction(1, 5, 10), closeTo(0.2, 0.001));
     expect(padTicks(25 * 1024 * 1024), contains(1024 * 1024));
     expect(padTicks(512 * 1024), [256 * 1024, 512 * 1024]);
+  });
+
+  test('the edge meter leaves the top center toward the right', () {
+    const size = Size(200, 400);
+    final loop = edgeLoop(size, 7);
+    final metric = loop.computeMetrics().single;
+    final tangent = metric.getTangentForOffset(metric.length * 0.02)!;
+    expect(tangent.position.dx, greaterThan(size.width / 2));
+    expect(tangent.position.dy, closeTo(7, 0.5));
+    final end = metric.getTangentForOffset(metric.length - 1)!;
+    expect(end.position.dx, closeTo(size.width / 2, 8));
+    expect(end.position.dy, closeTo(7, 0.5));
+  });
+
+  testWidgets('a size mark sets the slider', (tester) async {
+    var chosen = 256 * 1024;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => PadSlider(
+            value: chosen,
+            maxBytes: 25 * 1024 * 1024,
+            onChanged: (value) => setState(() => chosen = value),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('4 MB'));
+    await tester.pump();
+    expect(chosen, 4 * 1024 * 1024);
+  });
+
+  testWidgets('a mismatch note fades in at the center', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: Center(child: CalmNotice(text: 'Set both sliders to the same mark.'))),
+    ));
+    expect(find.text('Set both sliders to the same mark.'), findsOneWidget);
+    final fade = find.descendant(of: find.byType(CalmNotice), matching: find.byType(FadeTransition));
+    expect(tester.widget<FadeTransition>(fade).opacity.value, 0);
+    await tester.pump(const Duration(milliseconds: 480));
+    expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
   });
 
   testWidgets('a download fills from the left and keeps both colors', (tester) async {
@@ -117,6 +162,11 @@ void main() {
     expect(find.text('Downloading 40%'), findsNWidgets(2));
     final styles = tester.widgetList<Text>(find.text('Downloading 40%')).map((text) => text.style?.color).toList();
     expect(styles, containsAll([lime, ink]));
+    expect(lime, const Color(0xFFDEFBAC));
+    expect(ink, const Color(0xFF1E1E1E));
+    expect(tester.widget<ColoredBox>(find.byKey(const Key('download-fill'))).color, lime);
+    expect(styles.where((color) => color == ink), isNotEmpty);
+    expect(styles.where((color) => color == lime), isNotEmpty);
     final fill = tester.getSize(find.byKey(const Key('download-fill')));
     final button = tester.getSize(find.byType(DownloadFill));
     expect(fill.height, button.height);

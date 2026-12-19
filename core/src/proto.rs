@@ -10,12 +10,16 @@ use zeroize::Zeroize;
 pub const BLOCK: u32 = 64 * 1024;
 pub const VERSION: u8 = 2;
 /// How long one fountain symbol stays on screen. A phone camera needs longer
-/// than one exposure, and the screen asks again every 80 ms.
+/// than one exposure, and the screen asks again every 80 ms. The showing
+/// phone can move this between 160 and 800 ms.
 pub const SYMBOL_HOLD_MS: u64 = 280;
 pub const POW_BITS: u32 = 16;
 /// How long a sealed copy may sit on the relay. The phone keeps its own copy.
 pub const RELAY_SECS: u64 = 7 * 24 * 60 * 60;
-pub const MTU: u16 = 512;
+/// Symbol size for a version-20 code. The code can hold this, and a larger
+/// symbol means fewer codes for the same pad. The squares stay the same count;
+/// the phone draws them as large as the screen allows.
+pub const MTU: u16 = 816;
 pub const QR_VERSION: i16 = 20;
 pub const SECRETS_LEN: usize = 256;
 
@@ -287,12 +291,20 @@ pub fn clean_nick(raw: &str) -> Result<String, String> {
     Ok(nick.to_string())
 }
 
+/// Source symbols in one 64 KB block, plus a fifth for repairs and two extra.
+/// Dart's `symbolsPerSegment` matches this.
+pub fn symbols_per_segment() -> u64 {
+    let symbol = u64::from(MTU - MTU % 8);
+    let kt = (u64::from(BLOCK) + symbol - 1) / symbol;
+    kt + kt / 5 + 2
+}
+
 pub fn estimate_secs(size: u64) -> u64 {
     let segments = 1 + size / u64::from(BLOCK);
     // The screen polls every 80 ms and the core holds the symbol for 280 ms,
     // so a symbol stays up for about 320 ms. Dart's meetingSeconds matches this.
     let dwell = SYMBOL_HOLD_MS + 40;
-    segments * 160 * dwell / 1000 + 15
+    segments * symbols_per_segment() * dwell / 1000 + 15
 }
 
 pub fn now_secs() -> u64 {
@@ -329,8 +341,9 @@ mod tests {
 
     #[test]
     fn the_meeting_estimate_uses_the_camera_hold() {
-        assert_eq!(estimate_secs(256 * 1024), 271);
-        assert_eq!(estimate_secs(5 * 1024 * 1024), 4162);
+        assert_eq!(symbols_per_segment(), 99);
+        assert_eq!(estimate_secs(256 * 1024), 173);
+        assert_eq!(estimate_secs(5 * 1024 * 1024), 2581);
         assert_eq!(SYMBOL_HOLD_MS, 280);
     }
 
