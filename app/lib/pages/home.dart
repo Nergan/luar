@@ -83,13 +83,13 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     final stored = '${reply['nick'] ?? ''}'.trim();
     final typed = _nick.text.trim();
-    final nick = stored.isNotEmpty ? stored : (typed.isNotEmpty ? typed : guestName(Random().nextInt(1 << 31)));
+    final nick = needsGuestName(stored) ? (needsGuestName(typed) ? guestName(Random().nextInt(1 << 31)) : typed) : stored;
     if (_nick.text != nick) {
       _loadingNick = true;
       _nick.text = nick;
       _loadingNick = false;
     }
-    if (stored.isEmpty) await _saveNick();
+    if (needsGuestName(stored)) await _saveNick();
   }
 
   Future<void> _room() async {
@@ -147,6 +147,18 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _forget(String conv, String name) async {
+    if (!await confirmForgetChat(context, name)) return;
+    if (!mounted) return;
+    final reply = await widget.session.command({'op': 'delete', 'conv': conv});
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      setState(() => error = '${reply['error'] ?? 'This chat could not be deleted.'}');
+      return;
+    }
+    await _reload();
+  }
+
   Future<void> _meet(bool show) async {
     if (ceiling < meetingPair) {
       setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
@@ -175,24 +187,31 @@ class _HomePageState extends State<HomePage> {
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(
-        title: TextField(
-          controller: _nick,
-          style: const TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600),
-          cursorColor: lime,
-          textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(
-            hintText: 'Your name',
-            isDense: true,
-            contentPadding: EdgeInsets.zero,
-            filled: false,
-            border: InputBorder.none,
-            enabledBorder: InputBorder.none,
-            focusedBorder: InputBorder.none,
-          ),
-          onSubmitted: (_) => _saveNick(),
+        title: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _nick,
+                style: const TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600),
+                cursorColor: lime,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(
+                  hintText: 'Your name',
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                ),
+                onSubmitted: (_) => _saveNick(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OnlineDot(online: online),
+          ],
         ),
         actions: [
-          Padding(padding: const EdgeInsets.only(right: 4), child: OnlineDot(online: online)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),
         ],
@@ -229,24 +248,37 @@ class _HomePageState extends State<HomePage> {
                       final name = '${chat['name']}';
                       final preview = '${chat['preview']}';
                       final left = (chat['left'] as num?)?.toInt() ?? 0;
-                      return InkWell(
-                        onTap: () async {
-                          await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${chat['conv']}', name: name)));
-                          await _reload();
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(name.isEmpty ? 'Unnamed' : name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-                              const SizedBox(height: 4),
-                              Text(preview.isEmpty ? 'No notes yet' : preview),
-                              const SizedBox(height: 4),
-                              Text(bytesLabel(left), style: const TextStyle(fontSize: 12)),
-                            ],
-                          ),
+                      return Container(
+                        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () async {
+                                  await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${chat['conv']}', name: name)));
+                                  await _reload();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(name.isEmpty ? 'Unnamed' : name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                                      const SizedBox(height: 4),
+                                      Text(preview.isEmpty ? 'No notes yet' : preview),
+                                      const SizedBox(height: 4),
+                                      Text(bytesLabel(left), style: const TextStyle(fontSize: 12)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Delete chat',
+                              onPressed: () => _forget('${chat['conv']}', name),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ],
                         ),
                       );
                     },

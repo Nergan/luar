@@ -153,8 +153,11 @@ class _StickerPainter extends CustomPainter {
   bool shouldRepaint(covariant _StickerPainter old) => old.id != id || old.color != color;
 }
 
-/// Scales [child] until it covers the parent. A 16:9 camera on a taller phone
-/// would otherwise leave an empty band along the bottom.
+/// Sizes [child] so it covers the parent, then clips the overflow.
+///
+/// A [FittedBox] would scale a camera texture with a transform. Android then
+/// keeps the preview surface at the child's raw size, which here would be a
+/// sliver, so the screen stays blank while frames still arrive.
 class FrameCover extends StatelessWidget {
   const FrameCover({super.key, required this.aspect, required this.child});
 
@@ -166,10 +169,28 @@ class FrameCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final safe = aspect <= 0 ? 1.0 : aspect;
     return ClipRect(
-      child: FittedBox(
-        fit: BoxFit.cover,
-        alignment: Alignment.center,
-        child: SizedBox(width: safe, height: 1, child: child),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxWidth = constraints.maxWidth;
+          final maxHeight = constraints.maxHeight;
+          if (!maxWidth.isFinite || !maxHeight.isFinite || maxWidth <= 0 || maxHeight <= 0) {
+            return const SizedBox.shrink();
+          }
+          var width = maxWidth;
+          var height = width / safe;
+          if (height < maxHeight) {
+            height = maxHeight;
+            width = height * safe;
+          }
+          return OverflowBox(
+            alignment: Alignment.center,
+            minWidth: width,
+            maxWidth: width,
+            minHeight: height,
+            maxHeight: height,
+            child: SizedBox(width: width, height: height, child: child),
+          );
+        },
       ),
     );
   }
@@ -279,36 +300,54 @@ class DownloadFill extends StatelessWidget {
   Widget build(BuildContext context) {
     final fraction = progress.clamp(0.0, 1.0);
     const style = TextStyle(fontWeight: FontWeight.w600, fontSize: 16);
+    Widget letters(Color color) => Center(child: Text(label, style: style.copyWith(color: color)));
     return ClipRRect(
       borderRadius: luarRadius,
       child: SizedBox(
         height: 52,
         width: double.infinity,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: ink,
-            border: Border.all(color: lime, width: 2),
-            borderRadius: luarRadius,
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (fraction > 0)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FractionallySizedBox(widthFactor: fraction, child: const ColoredBox(color: lime)),
-                ),
-              Center(child: Text(label, style: style.copyWith(color: lime))),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: ink),
+            letters(lime),
+            if (fraction > 0)
               ClipRect(
                 clipper: _LeftClip(fraction),
-                child: Center(child: Text(label, style: style.copyWith(color: ink))),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(key: Key('download-fill'), color: lime),
+                    letters(ink),
+                  ],
+                ),
               ),
-            ],
-          ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: lime, width: 2),
+                borderRadius: luarRadius,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
+}
+
+Future<bool> confirmForgetChat(BuildContext context, String name) {
+  final who = name.trim().isEmpty ? 'This chat' : name.trim();
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Delete this chat?'),
+      content: Text('$who stays on the other phone. This phone forgets it.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
+        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+      ],
+    ),
+  ).then((yes) => yes == true);
 }
 
 class _LeftClip extends CustomClipper<Rect> {

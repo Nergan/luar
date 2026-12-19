@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
+import 'update.dart';
 
 class Session extends ChangeNotifier {
   Session();
@@ -45,6 +46,12 @@ class Session extends ChangeNotifier {
         } catch (error) {
           last = '$error';
           opened?.close();
+          if (last.contains('already running') && await anotherLuarWindow()) {
+            bootError = 'Luar is already open.';
+            notifyListeners();
+            await closeThisWindow();
+            return;
+          }
           await Future<void>.delayed(const Duration(milliseconds: 400));
         }
       }

@@ -83,6 +83,7 @@ impl Core {
             .open(root.join("luar.lock"))
             .map_err(|err| err.to_string())?;
         lock.try_lock_exclusive().map_err(|_| "Luar is already running. Close the other window and try again.".to_string())?;
+        drop_leftover_chats(root)?;
         let server = include_str!("server.txt").trim().to_string();
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -340,6 +341,10 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             chat.mark_read()?;
             Ok(json!({"ok": true}))
         }
+        "delete" => {
+            delete_chat(inner, need_str(request, "conv")?)?;
+            Ok(json!({"ok": true}))
+        }
         "gift" => {
             let mut chat = open_chat(inner, need_str(request, "conv")?)?;
             let sent = chat.gift_block()?;
@@ -456,6 +461,39 @@ fn list_chats(inner: &Inner) -> Result<Vec<Value>, String> {
     }
     rows.sort_by(|a, b| b.get("at").and_then(|v| v.as_u64()).unwrap_or(0).cmp(&a.get("at").and_then(|v| v.as_u64()).unwrap_or(0)));
     Ok(rows)
+}
+
+/// Older builds could leave a chat behind after a failed meeting.
+/// The first open of this build removes those directories once.
+fn drop_leftover_chats(root: &Path) -> Result<(), String> {
+    let marker = root.join("ghosts-cleared");
+    if marker.is_file() {
+        return Ok(());
+    }
+    let chats = root.join("chats");
+    if chats.is_dir() {
+        for entry in fs::read_dir(&chats).map_err(|err| err.to_string())? {
+            let path = entry.map_err(|err| err.to_string())?.path();
+            if path.is_dir() {
+                fs::remove_dir_all(&path).map_err(|err| err.to_string())?;
+            } else {
+                fs::remove_file(&path).map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    fs::write(&marker, b"1").map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn delete_chat(inner: &Inner, conv: &str) -> Result<(), String> {
+    if conv.len() != 32 || !conv.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("That chat id is not valid.".into());
+    }
+    let dir = inner.root.join("chats").join(conv);
+    if dir.is_dir() {
+        fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 fn open_chat(inner: &Inner, conv: &str) -> Result<Chat, String> {
@@ -656,6 +694,31 @@ mod tests {
         let list = core.command(&json!({"op": "list"}));
         assert!(list["chats"].as_array().unwrap().is_empty(), "{list}");
         drop(core);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_open_drops_leftover_chats_and_delete_removes_one() {
+        let dir = scratch("forget");
+        let key = [7u8; 32];
+        let conv = "ab".repeat(16);
+        let planted = dir.join("chats").join(&conv);
+        fs::create_dir_all(&planted).unwrap();
+        fs::write(planted.join("marker"), b"ghost").unwrap();
+        let core = Core::open(&dir, &key).unwrap();
+        assert!(!planted.exists());
+        assert!(dir.join("ghosts-cleared").is_file());
+        fs::create_dir_all(&planted).unwrap();
+        let removed = core.command(&json!({"op": "delete", "conv": conv}));
+        assert_eq!(removed.get("ok").and_then(|value| value.as_bool()), Some(true), "{removed}");
+        assert!(!planted.exists());
+        let rejected = core.command(&json!({"op": "delete", "conv": "../chats"}));
+        assert_eq!(rejected.get("ok").and_then(|value| value.as_bool()), Some(false), "{rejected}");
+        drop(core);
+        fs::create_dir_all(&planted).unwrap();
+        let again = Core::open(&dir, &key).unwrap();
+        assert!(planted.is_dir());
+        drop(again);
         let _ = fs::remove_dir_all(&dir);
     }
 }

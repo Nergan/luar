@@ -1,5 +1,6 @@
 package net.nargan.luar
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -16,6 +17,16 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "freeBytes") {
                     val stat = android.os.StatFs(applicationContext.filesDir.absolutePath)
                     result.success(stat.availableBytes)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "otherWindow") {
+                    val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                    result.success(manager.appTasks.size > 1)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "close") {
+                    result.success(null)
+                    finishAndRemoveTask()
                     return@setMethodCallHandler
                 }
                 if (call.method != "install") {
@@ -37,6 +48,7 @@ class MainActivity : FlutterActivity() {
                     }
                     startActivity(intent)
                     result.success(null)
+                    finishAndRemoveTask()
                 } catch (error: Exception) {
                     result.error("install", "Android did not open the package installer.", error.message)
                 }

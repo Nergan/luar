@@ -152,6 +152,18 @@ class _ChatPageState extends State<ChatPage> {
     await _refresh();
   }
 
+  Future<void> _forget() async {
+    if (!await confirmForgetChat(context, title)) return;
+    if (!mounted) return;
+    final reply = await widget.session.command({'op': 'delete', 'conv': widget.conv});
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      setState(() => error = '${reply['error'] ?? 'This chat could not be deleted.'}');
+      return;
+    }
+    Navigator.pop(context);
+  }
+
   Future<File?> _media(String id) async {
     final dir = await getTemporaryDirectory();
     final dest = '${dir.path}/$id.img';
@@ -172,6 +184,7 @@ class _ChatPageState extends State<ChatPage> {
             icon: const Icon(Icons.qr_code_2),
             tooltip: 'Add Luarzinho',
           ),
+          IconButton(onPressed: _forget, tooltip: 'Delete chat', icon: const Icon(Icons.delete_outline)),
         ],
       ),
       body: Column(

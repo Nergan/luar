@@ -7,10 +7,65 @@ String? pinRejection(String raw) {
   return null;
 }
 
-/// A stand-in name such as `User#123`. [roll] picks a number from 100 to 999.
+const _guestAdjectives = [
+  'Amber',
+  'Brisk',
+  'Calm',
+  'Cedar',
+  'Clear',
+  'Dusk',
+  'Early',
+  'Faint',
+  'Gentle',
+  'Golden',
+  'Hidden',
+  'Keen',
+  'Kind',
+  'Lunar',
+  'Quiet',
+  'Silver',
+  'Still',
+  'Swift',
+  'Warm',
+  'Wild',
+];
+
+const _guestNouns = [
+  'Badger',
+  'Brook',
+  'Comet',
+  'Falcon',
+  'Fern',
+  'Finch',
+  'Harbor',
+  'Heron',
+  'Lark',
+  'Lantern',
+  'Maple',
+  'Moth',
+  'Otter',
+  'Pebble',
+  'Robin',
+  'Sparrow',
+  'Thistle',
+  'Willow',
+  'Wren',
+  'Quartz',
+];
+
+/// A stand-in such as `Quiet Heron`. [roll] picks one pair from the two lists.
 String guestName(int roll) {
-  final number = 100 + (roll.abs() % 900);
-  return 'User#$number';
+  final count = _guestAdjectives.length * _guestNouns.length;
+  final index = roll.abs() % count;
+  final adjective = _guestAdjectives[index % _guestAdjectives.length];
+  final noun = _guestNouns[index ~/ _guestAdjectives.length];
+  return '$adjective $noun';
+}
+
+/// True when the stored name is missing or still one of the old `User#123` stand-ins.
+bool needsGuestName(String nick) {
+  final trimmed = nick.trim();
+  return trimmed.isEmpty || RegExp(r'^User#\d{3}$').hasMatch(trimmed);
 }
 
 String bytesLabel(int bytes) {

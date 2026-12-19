@@ -67,6 +67,23 @@ Future<void> downloadAndInstall(ReleaseUpdate update, void Function(double) onPr
   await _install.invokeMethod<void>('install', {'path': file.path});
 }
 
+Future<bool> anotherLuarWindow() async {
+  if (!Platform.isAndroid) return false;
+  try {
+    final value = await _install.invokeMethod<bool>('otherWindow');
+    return value == true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> closeThisWindow() async {
+  if (!Platform.isAndroid) return;
+  try {
+    await _install.invokeMethod<void>('close');
+  } catch (_) {}
+}
+
 Future<int> deviceFreeBytes() async {
   if (!Platform.isAndroid) return 0;
   try {

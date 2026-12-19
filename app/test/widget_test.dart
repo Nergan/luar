@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luar/format.dart';
 import 'package:luar/online_dot.dart';
@@ -61,11 +62,19 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('an unset name becomes User and three digits', () {
-    expect(guestName(0), 'User#100');
-    expect(guestName(23), 'User#123');
-    expect(guestName(899), 'User#999');
-    expect(guestName(900), 'User#100');
+  test('an unset name becomes two words, and User#123 is replaced', () {
+    expect(guestName(0), 'Amber Badger');
+    expect(guestName(1), 'Brisk Badger');
+    expect(guestName(20), 'Amber Brook');
+    expect(guestName(0), isNot(contains('#')));
+    final names = {for (var i = 0; i < 200; i++) guestName(i)};
+    expect(names.length, greaterThan(100));
+    for (final name in names) {
+      expect(RegExp(r'^[A-Z][a-z]+ [A-Z][a-z]+$').hasMatch(name), isTrue);
+    }
+    expect(needsGuestName(''), isTrue);
+    expect(needsGuestName('User#123'), isTrue);
+    expect(needsGuestName('Quiet Heron'), isFalse);
   });
 
   testWidgets('a 16:9 camera covers the empty band on a taller screen', (tester) async {
@@ -108,6 +117,14 @@ void main() {
     expect(find.text('Downloading 40%'), findsNWidgets(2));
     final styles = tester.widgetList<Text>(find.text('Downloading 40%')).map((text) => text.style?.color).toList();
     expect(styles, containsAll([lime, ink]));
+    final fill = tester.getSize(find.byKey(const Key('download-fill')));
+    final button = tester.getSize(find.byType(DownloadFill));
+    expect(fill.height, button.height);
+    expect(fill.width, button.width);
+    final clip = tester.renderObject<RenderClipRect>(find.byType(ClipRect));
+    final visible = clip.clipper!.getClip(clip.size);
+    expect(visible.height, clip.size.height);
+    expect(visible.width, closeTo(clip.size.width * 0.4, 1));
     expect(tester.takeException(), isNull);
   });
 }

@@ -91,7 +91,7 @@ class _MeetPageState extends State<MeetPage> {
   Future<String> _nick() async {
     final reply = await widget.session.command({'op': 'profile'});
     final stored = '${reply['nick'] ?? ''}'.trim();
-    if (stored.isNotEmpty) return stored;
+    if (!needsGuestName(stored)) return stored;
     final nick = guestName(Random().nextInt(1 << 31));
     await widget.session.command({'op': 'set_profile', 'nick': nick});
     return nick;
@@ -219,6 +219,8 @@ class _MeetPageState extends State<MeetPage> {
       };
       error = '';
     });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || camera != controller) return;
     await controller.startImageStream(_onCamera);
     pump?.cancel();
     pump = Timer.periodic(const Duration(milliseconds: 80), (_) => _pump());
