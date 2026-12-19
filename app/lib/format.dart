@@ -39,6 +39,54 @@ String meetingTime(int seconds) {
   return "about ${hours.toStringAsFixed(hours >= 10 ? 0 : 1)} hours";
 }
 
+const meetingPair = 256 * 1024;
+const meetingCap = 25 * 1024 * 1024;
+
+/// Matches `estimate_secs` in the core: one symbol stays up for about 320 ms.
+int meetingSeconds(int bytes) {
+  final segments = 1 + bytes ~/ (64 * 1024);
+  return segments * 160 * 320 ~/ 1000 + 15;
+}
+
+/// Almost all free space, with a fifth held back (and at most 256 MB), then
+/// snapped down to a 256 KB pair and capped at 25 MB.
+int meetingCeiling(int free) {
+  if (free <= 0) return meetingCap;
+  final reserve = free ~/ 5 < 256 * 1024 * 1024 ? free ~/ 5 : 256 * 1024 * 1024;
+  final usable = free - reserve;
+  if (usable < meetingPair) return 0;
+  final snapped = usable ~/ meetingPair * meetingPair;
+  if (snapped > meetingCap) return meetingCap;
+  return snapped;
+}
+
+int snapMeeting(int bytes, int maxBytes) {
+  var snapped = bytes ~/ meetingPair * meetingPair;
+  if (snapped < meetingPair) snapped = meetingPair;
+  final cap = maxBytes ~/ meetingPair * meetingPair;
+  if (snapped > cap) snapped = cap;
+  return snapped;
+}
+
+int defaultMeeting(int ceiling) {
+  const mb = 1024 * 1024;
+  if (ceiling >= mb) return mb;
+  return ceiling;
+}
+
+const padTickBytes = <int>[
+  256 * 1024,
+  512 * 1024,
+  1024 * 1024,
+  2 * 1024 * 1024,
+  4 * 1024 * 1024,
+  8 * 1024 * 1024,
+  16 * 1024 * 1024,
+  25 * 1024 * 1024,
+];
+
+List<int> padTicks(int maxBytes) => padTickBytes.where((tick) => tick <= maxBytes).toList();
+
 int? snapSize(String text) {
   final value = double.tryParse(text.trim());
   if (value == null) return null;

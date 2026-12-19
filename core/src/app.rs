@@ -43,7 +43,9 @@ struct Job {
 struct Published {
     done: i32,
     total: i32,
+    symbols: i32,
     complete: bool,
+    fault: bool,
     payload: Vec<u8>,
 }
 
@@ -58,7 +60,9 @@ struct Scan {
 pub struct ScanView {
     pub done: i32,
     pub total: i32,
+    pub symbols: i32,
     pub complete: bool,
+    pub fault: bool,
     pub payload: Vec<u8>,
 }
 
@@ -152,8 +156,10 @@ impl Core {
         ScanView {
             done: published.done,
             total: published.total,
+            symbols: published.symbols,
             complete: published.complete,
-            payload: std::mem::take(&mut published.payload),
+            fault: published.fault,
+            payload: if published.fault { published.payload.clone() } else { std::mem::take(&mut published.payload) },
         }
     }
 
@@ -253,18 +259,31 @@ fn scan_loop(inner: Arc<Mutex<Inner>>, scan: Arc<Scan>) {
         if scan.generation.load(Ordering::SeqCst) != job.generation {
             continue;
         }
+        if published.fault {
+            continue;
+        }
         if job.ingest {
             let Ritual::Recv(recv) = &mut guard.ritual else { continue };
             if bytes.is_empty() {
                 continue;
             }
-            if let Ok(progress) = recv.ingest(&bytes) {
-                published.done = progress.done as i32;
-                published.total = progress.total as i32;
-                published.complete = progress.complete;
+            match recv.ingest(&bytes) {
+                Ok(progress) => {
+                    published.done = progress.done as i32;
+                    published.total = progress.total as i32;
+                    published.symbols = progress.symbols as i32;
+                    published.complete = progress.complete;
+                }
+                Err(err) => {
+                    published.fault = true;
+                    published.complete = false;
+                    published.payload = err.into_bytes();
+                }
             }
-        } else if bytes.len() == 42 && bytes.get(5) == Some(&0) {
-            published.payload = bytes;
+        } else if let Ok(frame) = ceremony::parse_frame(&bytes) {
+            if matches!(frame, ceremony::Frame::Check { .. } | ceremony::Frame::Kept { .. }) {
+                published.payload = bytes;
+            }
         }
     }
 }
@@ -278,7 +297,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             let kind = kind_of(need_str(request, "kind")?)?;
             let len = request.get("len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let chat = open_chat(inner, conv)?;
-            let mut value = chat.preview(kind, len);
+            let mut value = chat.preview_as(kind, len, &profile_nick(inner));
             value["ok"] = json!(value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
             Ok(value)
         }
@@ -291,7 +310,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 need_str(request, "text")?.as_bytes().to_vec()
             };
             let mut chat = open_chat(inner, conv)?;
-            let sent = chat.send(kind, &body)?;
+            let sent = chat.send_as(kind, &body, &profile_nick(inner))?;
             Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
         }
         "messages" => {
@@ -348,33 +367,50 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             inner.server = url.trim_end_matches('/').to_string();
             Ok(json!({"ok": true}))
         }
+        "profile" => Ok(json!({"ok": true, "nick": profile_nick(inner)})),
+        "set_profile" => {
+            let nick = clean_nick(need_str(request, "nick")?)?;
+            fs::write(inner.root.join("nick.txt"), nick.as_bytes()).map_err(|err| err.to_string())?;
+            Ok(json!({"ok": true, "nick": nick}))
+        }
         "start_receive" => {
             let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let conv = match request.get("conv").and_then(|v| v.as_str()) {
-                Some(text) if !text.is_empty() => decode_hex_16(text)?,
-                _ => [0u8; 16],
-            };
-            let (recv, _request, width, modules) = Receiving::start(size, conv)?;
-            let seconds = ceremony::normalize_size(size).map(|size| estimate_secs(size as u64)).unwrap_or(0);
+            let conv = conv_of(request)?;
+            let free = request.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+            let recv = Receiving::start(size, conv, free, &requested_nick(inner, request)?)?;
+            let seconds = estimate_secs(u64::from(size));
+            let total = recv.progress().total;
             inner.ritual = Ritual::Recv(recv);
             Ok(json!({
                 "ok": true,
-                "width": width,
-                "modules_b64": net::base64_encode(&modules),
                 "seconds": seconds,
                 "bytes": size,
+                "total": total,
             }))
         }
         "start_show" => {
-            let request_bytes = net::base64_decode(need_str(request, "request_b64")?)?;
-            let entropy = net::base64_decode(request.get("entropy_b64").and_then(|v| v.as_str()).unwrap_or(""))?;
-            let show = Showing::start(&request_bytes, &entropy)?;
+            let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let conv = conv_of(request)?;
+            let free = request.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+            let entropy = match request.get("entropy_b64").and_then(|v| v.as_str()) {
+                Some(text) if !text.is_empty() => net::base64_decode(text)?,
+                _ => Vec::new(),
+            };
+            let show = Showing::start(size, &entropy, &requested_nick(inner, request)?, conv, free)?;
             let summary = show.summary();
             inner.ritual = Ritual::Show(show);
             Ok(json!({"ok": true, "summary": summary}))
         }
-        "finish_show" => finish_show(inner),
-        "finish_receive" => finish_receive(inner),
+        "check_qr" => {
+            let Ritual::Recv(recv) = &inner.ritual else {
+                return Err("The pad is not ready to check.".into());
+            };
+            let frame = recv.check_frame()?;
+            let (width, modules) = crate::qr::encode_auto(&frame)?;
+            Ok(json!({"ok": true, "width": width, "modules_b64": net::base64_encode(&modules)}))
+        }
+        "finish_show" => finish_show(inner, request),
+        "finish_receive" => finish_receive(inner, request),
         "cancel" => {
             inner.ritual = Ritual::Idle;
             Ok(json!({"ok": true}))
@@ -447,30 +483,55 @@ fn sync_all(inner: &Inner) -> Result<Value, String> {
     Ok(json!({"ok": errors.is_empty(), "sent": sent, "got": got, "error": errors.first().cloned().unwrap_or_default()}))
 }
 
-fn finish_show(inner: &mut Inner) -> Result<Value, String> {
+fn finish_show(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let Some(text) = request.get("check_b64").and_then(|v| v.as_str()) else {
+        return Err("Scan their check before saving. A tap alone does not write a chat.".into());
+    };
+    let bytes = net::base64_decode(text)?;
+    let (peer, ours, kept) = match &inner.ritual {
+        Ritual::Show(show) => (show.accept_check(&bytes)?, show.our_nick().to_string(), show.kept_frame()),
+        _ => return Err("There is no screen to finish.".into()),
+    };
+    let (width, modules) = crate::qr::encode_auto(&kept)?;
     let ritual = std::mem::replace(&mut inner.ritual, Ritual::Idle);
     let Ritual::Show(show) = ritual else {
         return Err("There is no screen to finish.".into());
     };
-    match show.finish() {
+    let value = match show.finish() {
         Produced::New(pair) => {
             let conv = hex::encode(pair.conv);
             let dir = inner.root.join("chats").join(&conv);
             Chat::create(&dir, &inner.key, 0, &pair)?;
             let mut chat = Chat::open(&dir, &inner.key)?;
-            let _ = chat.send(KIND_SERVICE, b"Luarzinho matches.");
-            Ok(json!({"ok": true, "conv": conv, "name": "In person"}))
+            stamp_names(&mut chat, &peer, &ours)?;
+            json!({"ok": true, "conv": conv, "name": chat_title(&peer)})
         }
         Produced::Extension { conv, bytes } => {
             let id = hex::encode(conv);
             let mut chat = open_chat(inner, &id)?;
             chat.append_pad(&bytes)?;
-            Ok(json!({"ok": true, "conv": id, "added": bytes.len()}))
+            stamp_names(&mut chat, &peer, &ours)?;
+            json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(&peer)})
         }
-    }
+    };
+    let mut value = value;
+    value["width"] = json!(width);
+    value["modules_b64"] = json!(net::base64_encode(&modules));
+    Ok(value)
 }
 
-fn finish_receive(inner: &mut Inner) -> Result<Value, String> {
+fn finish_receive(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let Some(text) = request.get("kept_b64").and_then(|v| v.as_str()) else {
+        return Err("Scan their saved mark before this phone writes the chat.".into());
+    };
+    let bytes = net::base64_decode(text)?;
+    let (peer, ours) = match &inner.ritual {
+        Ritual::Recv(recv) => {
+            recv.accept_kept(&bytes)?;
+            (recv.peer_nick(), recv.our_nick().to_string())
+        }
+        _ => return Err("There is no camera meeting to finish.".into()),
+    };
     let ritual = std::mem::replace(&mut inner.ritual, Ritual::Idle);
     let Ritual::Recv(recv) = ritual else {
         return Err("There is no camera meeting to finish.".into());
@@ -478,15 +539,51 @@ fn finish_receive(inner: &mut Inner) -> Result<Value, String> {
     match recv.finish()? {
         Produced::New(pair) => {
             let conv = hex::encode(pair.conv);
-            Chat::create(&inner.root.join("chats").join(&conv), &inner.key, 1, &pair)?;
-            Ok(json!({"ok": true, "conv": conv, "name": "In person"}))
+            let dir = inner.root.join("chats").join(&conv);
+            Chat::create(&dir, &inner.key, 1, &pair)?;
+            let mut chat = Chat::open(&dir, &inner.key)?;
+            stamp_names(&mut chat, &peer, &ours)?;
+            Ok(json!({"ok": true, "conv": conv, "name": chat_title(&peer)}))
         }
         Produced::Extension { conv, bytes } => {
             let id = hex::encode(conv);
             let mut chat = open_chat(inner, &id)?;
             chat.append_pad(&bytes)?;
-            Ok(json!({"ok": true, "conv": id, "added": bytes.len()}))
+            stamp_names(&mut chat, &peer, &ours)?;
+            Ok(json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(&peer)}))
         }
+    }
+}
+
+fn stamp_names(chat: &mut Chat, peer: &str, ours: &str) -> Result<(), String> {
+    if !peer.is_empty() {
+        let _ = chat.set_name(peer);
+    }
+    if !ours.is_empty() {
+        chat.set_announced(ours)?;
+    }
+    Ok(())
+}
+
+fn chat_title(peer: &str) -> String {
+    if peer.is_empty() { "In person".into() } else { peer.to_string() }
+}
+
+fn profile_nick(inner: &Inner) -> String {
+    fs::read_to_string(inner.root.join("nick.txt")).ok().and_then(|text| clean_nick(&text).ok()).unwrap_or_default()
+}
+
+fn requested_nick(inner: &Inner, request: &Value) -> Result<String, String> {
+    match request.get("nick").and_then(|v| v.as_str()) {
+        Some(text) => clean_nick(text),
+        None => Ok(profile_nick(inner)),
+    }
+}
+
+fn conv_of(request: &Value) -> Result<[u8; 16], String> {
+    match request.get("conv").and_then(|v| v.as_str()) {
+        Some(text) if !text.is_empty() => decode_hex_16(text),
+        _ => Ok([0u8; 16]),
     }
 }
 
@@ -544,6 +641,20 @@ mod tests {
         let started_at = Instant::now();
         core.submit_frame(&frame, 420, 300, 420, 1, true);
         assert!(started_at.elapsed() < Duration::from_millis(200), "submit blocked for {:?}", started_at.elapsed());
+        drop(core);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_without_a_check_writes_no_chat() {
+        let dir = scratch("ghost");
+        let core = Core::open(&dir, &[7u8; 32]).unwrap();
+        let started = core.command(&json!({"op": "start_show", "size": 262144}));
+        assert_eq!(started.get("ok").and_then(|value| value.as_bool()), Some(true), "{started}");
+        let finished = core.command(&json!({"op": "finish_show"}));
+        assert_eq!(finished.get("ok").and_then(|value| value.as_bool()), Some(false), "{finished}");
+        let list = core.command(&json!({"op": "list"}));
+        assert!(list["chats"].as_array().unwrap().is_empty(), "{list}");
         drop(core);
         let _ = fs::remove_dir_all(&dir);
     }

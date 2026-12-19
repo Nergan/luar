@@ -8,7 +8,10 @@ use poly1305::{Key, Poly1305};
 use zeroize::Zeroize;
 
 pub const BLOCK: u32 = 64 * 1024;
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
+/// How long one fountain symbol stays on screen. A phone camera needs longer
+/// than one exposure, and the screen asks again every 80 ms.
+pub const SYMBOL_HOLD_MS: u64 = 280;
 pub const POW_BITS: u32 = 16;
 /// How long a sealed copy may sit on the relay. The phone keeps its own copy.
 pub const RELAY_SECS: u64 = 7 * 24 * 60 * 60;
@@ -273,8 +276,23 @@ pub fn mix_pad(len: usize, sensor: &[u8]) -> Result<Vec<u8>, String> {
     Ok(pad)
 }
 
+pub fn clean_nick(raw: &str) -> Result<String, String> {
+    let nick = raw.trim();
+    if nick.len() > 40 {
+        return Err("Keep the name short. Forty letters is the limit, and emoji count for more.".into());
+    }
+    if nick.chars().any(|ch| ch.is_control()) {
+        return Err("A name cannot contain a line break.".into());
+    }
+    Ok(nick.to_string())
+}
+
 pub fn estimate_secs(size: u64) -> u64 {
-    size / 8_000 + 8
+    let segments = 1 + size / u64::from(BLOCK);
+    // The screen polls every 80 ms and the core holds the symbol for 280 ms,
+    // so a symbol stays up for about 320 ms. Dart's meetingSeconds matches this.
+    let dwell = SYMBOL_HOLD_MS + 40;
+    segments * 160 * dwell / 1000 + 15
 }
 
 pub fn now_secs() -> u64 {
@@ -307,6 +325,13 @@ mod tests {
         wire[last] ^= 0x01;
         let opened = open_wire(|_| Ok(material.clone()), &wire);
         assert!(opened.is_err());
+    }
+
+    #[test]
+    fn the_meeting_estimate_uses_the_camera_hold() {
+        assert_eq!(estimate_secs(256 * 1024), 271);
+        assert_eq!(estimate_secs(5 * 1024 * 1024), 4162);
+        assert_eq!(SYMBOL_HOLD_MS, 280);
     }
 
     #[test]

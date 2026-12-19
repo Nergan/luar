@@ -66,3 +66,13 @@ Future<void> downloadAndInstall(ReleaseUpdate update, void Function(double) onPr
   }
   await _install.invokeMethod<void>('install', {'path': file.path});
 }
+
+Future<int> deviceFreeBytes() async {
+  if (!Platform.isAndroid) return 0;
+  try {
+    final value = await _install.invokeMethod<int>('freeBytes');
+    return value ?? 0;
+  } catch (_) {
+    return 0;
+  }
+}

@@ -26,7 +26,7 @@ class HowPage extends StatelessWidget {
             ),
           ),
           SizedBox(height: 8),
-          Text('You meet in person. One phone shows a moving QR code. The other reads it. The bytes never travel through a network. When you stop, both phones hold the same Luarzinho.'),
+          Text('You meet in person. Both phones pick the same amount of Luarzinho. One phone shows a moving QR code. The other reads it. The bytes never travel through a network. The chat is saved on both phones only after each one has seen the other\'s mark.'),
           SizedBox(height: 16),
           Text('Sending spends it', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           SizedBox(height: 8),

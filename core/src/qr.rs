@@ -1,7 +1,8 @@
 //! One QR per call.
 //!
-//! Encoding paints a single matrix. Decoding looks at a single camera frame
-//! and keeps at most four candidate grids. Neither side walks the pad.
+//! Encoding paints a single matrix. Decoding looks at one camera frame: the
+//! center, then the whole frame. Each try keeps at most four grids and stops
+//! at the first Luar payload. Neither side walks the pad.
 
 use qrcode::{Color, EcLevel, QrCode, Version};
 use rqrr::PreparedImage;
@@ -47,18 +48,41 @@ pub fn decode_luma(luma: &[u8], width: usize, height: usize, stride: usize) -> V
 /// One photographed frame.
 ///
 /// The camera buffer may pad each row (`stride`) and each pixel (`pixel_stride`).
-/// A screen photo blurs module edges, so a plain threshold misses the finder.
-/// This packs one image no wider than 1280, tries it plain, then a few local
-/// thresholds, and one half-size copy. It stops at the first Luar payload.
+/// The code sits in the middle of the other phone, with chrome above and below.
+/// This tries that center first, then the whole frame. Each try is at most 1280
+/// on the long side and at most six grid searches. It stops at the first Luar payload.
 pub fn decode_camera(luma: &[u8], width: usize, height: usize, stride: usize, pixel_stride: usize) -> Vec<u8> {
     let Some((image, w, h)) = pack_frame(luma, width, height, stride, pixel_stride) else {
         return Vec::new();
     };
-    let (image, w, h) = fit_longest(&image, w, h, MAX_SIDE);
-    if let Some(bytes) = search_scales(&image, w, h) {
-        return bytes;
+    if let Some((crop, cw, ch)) = center_box(&image, w, h) {
+        let (fitted, fw, fh) = fit_longest(&crop, cw, ch, MAX_SIDE);
+        if let Some(bytes) = search_scales(&fitted, fw, fh) {
+            return bytes;
+        }
     }
-    Vec::new()
+    let (fitted, fw, fh) = fit_longest(&image, w, h, MAX_SIDE);
+    search_scales(&fitted, fw, fh).unwrap_or_default()
+}
+
+/// Central 70 percent. Skipped on a frame that is already a tight crop.
+fn center_box(src: &[u8], width: usize, height: usize) -> Option<(Vec<u8>, usize, usize)> {
+    if width < 96 || height < 96 {
+        return None;
+    }
+    let cw = (width * 7 / 10).max(1);
+    let ch = (height * 7 / 10).max(1);
+    if cw < 64 || ch < 64 {
+        return None;
+    }
+    let x0 = (width - cw) / 2;
+    let y0 = (height - ch) / 2;
+    let mut out = Vec::with_capacity(cw * ch);
+    for y in 0..ch {
+        let row = (y0 + y) * width + x0;
+        out.extend_from_slice(&src[row..row + cw]);
+    }
+    Some((out, cw, ch))
 }
 
 /// Full resolution, then one half-size copy for modules that were too wide for the window.
@@ -205,7 +229,7 @@ pub fn modules_to_luma(modules: &[u8], width: usize, scale: usize, quiet: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ceremony::{Receiving, Showing};
+    use crate::ceremony::Showing;
     use std::time::Instant;
 
     fn paint(modules: &[u8], width: usize, scale: usize) -> (usize, Vec<u8>) {
@@ -269,8 +293,7 @@ mod tests {
 
     fn symbol(salt: u8) -> Vec<u8> {
         let entropy = vec![salt; 24];
-        let (_recv, request, _, _) = Receiving::start(256 * 1024, [0u8; 16]).unwrap();
-        let mut show = Showing::start(&request, &entropy).unwrap();
+        let mut show = Showing::start(256 * 1024, &entropy, "", [0u8; 16], 0).unwrap();
         show.next_frame_bytes().unwrap()
     }
 
@@ -334,6 +357,24 @@ mod tests {
             *px = (0x1e + (*px as u16) * (0xde - 0x1e) / 255) as u8;
         }
         assert_eq!(decode_camera(&luma, w, h, stride, 1), frame);
+    }
+
+    #[test]
+    fn a_code_between_bars_is_read_from_the_center() {
+        let frame = symbol(8);
+        let (mw, modules) = encode_modules(&frame, crate::proto::QR_VERSION).unwrap();
+        let (side, qr) = paint(&modules, mw, 4);
+        let frame_w = side + 64;
+        let frame_h = side * 3;
+        let mut luma = vec![0x20u8; frame_w * frame_h];
+        let ox = (frame_w - side) / 2;
+        let oy = (frame_h - side) / 2;
+        for y in 0..side {
+            for x in 0..side {
+                luma[(oy + y) * frame_w + ox + x] = qr[y * side + x];
+            }
+        }
+        assert_eq!(decode_camera(&luma, frame_w, frame_h, frame_w, 1), frame);
     }
 
     #[test]

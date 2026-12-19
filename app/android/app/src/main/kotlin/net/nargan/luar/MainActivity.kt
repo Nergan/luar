@@ -13,6 +13,11 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "net.nargan.luar/install")
             .setMethodCallHandler { call, result ->
+                if (call.method == "freeBytes") {
+                    val stat = android.os.StatFs(applicationContext.filesDir.absolutePath)
+                    result.success(stat.availableBytes)
+                    return@setMethodCallHandler
+                }
                 if (call.method != "install") {
                     result.notImplemented()
                     return@setMethodCallHandler

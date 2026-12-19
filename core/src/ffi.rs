@@ -177,10 +177,19 @@ pub unsafe extern "C" fn luar_submit_frame(
 }
 
 /// # Safety
-/// Writes the latest pad progress. If a still request was read, copies it into `out` and returns its length.
-/// Returns 0 when there is no still request waiting, and -1 on error.
+/// Writes the latest pad progress. A check or a saved mark is copied into `out`.
+/// `complete` is 1 when every block is in memory, 0 while reading, and -1 when the meeting stopped.
+/// Returns 0 when there is no payload waiting, and -1 on error.
 #[no_mangle]
-pub unsafe extern "C" fn luar_poll_scan(core: *mut Core, done: *mut c_int, total: *mut c_int, complete: *mut c_int, out: *mut u8, cap: usize) -> c_int {
+pub unsafe extern "C" fn luar_poll_scan(
+    core: *mut Core,
+    done: *mut c_int,
+    total: *mut c_int,
+    complete: *mut c_int,
+    symbols: *mut c_int,
+    out: *mut u8,
+    cap: usize,
+) -> c_int {
     let core = match ok_core(core) {
         Ok(core) => core,
         Err(code) => return code,
@@ -192,7 +201,10 @@ pub unsafe extern "C" fn luar_poll_scan(core: *mut Core, done: *mut c_int, total
     unsafe {
         *done = view.done;
         *total = view.total;
-        *complete = if view.complete { 1 } else { 0 };
+        *complete = if view.fault { -1 } else if view.complete { 1 } else { 0 };
+        if !symbols.is_null() {
+            *symbols = view.symbols;
+        }
     }
     if view.payload.is_empty() || out.is_null() {
         return 0;

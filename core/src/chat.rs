@@ -59,6 +59,8 @@ struct State {
     role: u8,
     conv: String,
     name: String,
+    #[serde(default)]
+    announced: String,
     shower_box: String,
     shower_read: String,
     shower_write: String,
@@ -195,6 +197,7 @@ impl Chat {
             role,
             conv: hex_id(&pair.conv),
             name: "In person".into(),
+            announced: String::new(),
             shower_box: hex_id(&pair.shower_box),
             shower_read: hex_id(&pair.shower_read),
             shower_write: hex_id(&pair.shower_write),
@@ -333,11 +336,16 @@ impl Chat {
     }
 
     pub fn set_name(&mut self, name: &str) -> Result<(), String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 40 {
-            return Err("Use a name of 1 to 40 characters. It stays on this phone.".into());
+        let trimmed = clean_nick(name)?;
+        if trimmed.is_empty() {
+            return Err("Use a name of 1 to 40 characters.".into());
         }
-        self.state.name = trimmed.to_string();
+        self.state.name = trimmed;
+        self.save_state()
+    }
+
+    pub fn set_announced(&mut self, nick: &str) -> Result<(), String> {
+        self.state.announced = clean_nick(nick)?;
         self.save_state()
     }
 
@@ -372,11 +380,16 @@ impl Chat {
             .sum()
     }
 
-    pub fn preview(&self, kind: u8, body_len: usize) -> serde_json::Value {
+    pub fn preview_as(&self, kind: u8, body_len: usize, nick: &str) -> serde_json::Value {
         if kind_limit(kind) == 0 || body_len > kind_limit(kind) {
             return json!({"ok": false, "error": "This note is too large for one send."});
         }
-        let cost = cost_of(body_len);
+        let nick = clean_nick(nick).unwrap_or_default();
+        let rename = kind != KIND_SERVICE && !nick.is_empty() && nick != self.state.announced;
+        let mut cost = cost_of(body_len);
+        if rename {
+            cost = cost.saturating_add(cost_of(format!("nick:{nick}").len()));
+        }
         let mine = self.remaining_of(self.state.role, false);
         let media_left = self.remaining_of(self.state.role, true);
         let pool = if allows_reserve(kind) { mine } else { media_left };
@@ -386,6 +399,7 @@ impl Chat {
             "ok": ok,
             "cost": cost,
             "percent": percent,
+            "rename": rename,
             "left": mine,
             "media_left": media_left,
             "error": if ok { "" } else if kind == KIND_IMAGE {
@@ -486,6 +500,25 @@ impl Chat {
     }
 
     pub fn send(&mut self, kind: u8, body: &[u8]) -> Result<Sent, String> {
+        self.deliver(kind, body)
+    }
+
+    /// A changed name goes out as its own sealed note, then the message.
+    /// The returned cost is both. The wire is the message the person wrote.
+    pub fn send_as(&mut self, kind: u8, body: &[u8], nick: &str) -> Result<Sent, String> {
+        let nick = clean_nick(nick)?;
+        let mut extra = 0u32;
+        if kind != KIND_SERVICE && !nick.is_empty() && nick != self.state.announced {
+            let sent = self.deliver(KIND_SERVICE, format!("nick:{nick}").as_bytes())?;
+            extra = sent.cost;
+            self.state.announced = nick;
+            self.save_state()?;
+        }
+        let sent = self.deliver(kind, body)?;
+        Ok(Sent { wire: sent.wire, cost: sent.cost.saturating_add(extra), ranges: sent.ranges })
+    }
+
+    fn deliver(&mut self, kind: u8, body: &[u8]) -> Result<Sent, String> {
         if kind_limit(kind) == 0 || body.len() > kind_limit(kind) {
             return Err("This note is too large for one send.".into());
         }
@@ -626,6 +659,13 @@ impl Chat {
             let text = String::from_utf8(opened.body.clone()).unwrap_or_default();
             if text.starts_with("gift:") {
                 self.apply_gift(text.trim_start_matches("gift:"));
+            }
+            if let Some(raw) = text.strip_prefix("nick:") {
+                if let Ok(name) = clean_nick(raw) {
+                    if !name.is_empty() {
+                        self.state.name = name;
+                    }
+                }
             }
             if text == "need-gift" {
                 self.state.gift_nudge = true;
@@ -1164,6 +1204,28 @@ mod tests {
         assert!(a.due_uploads(now + RELAY_SECS + 5, true).is_empty());
         let status = a.messages_json(5)["messages"][0]["status"].as_str().unwrap().to_string();
         assert_eq!(status, "read");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_name_rides_the_next_note_and_becomes_the_title() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let plain = a.preview_as(KIND_TEXT, 4, "Ada");
+        assert_eq!(plain["rename"], true);
+        assert!(plain["cost"].as_u64().unwrap() > u64::from(cost_of(4)));
+        let before = a.balance_json()["left"].as_u64().unwrap();
+        let sent = a.send_as(KIND_TEXT, b"ping", "Ada").unwrap();
+        let after = a.balance_json()["left"].as_u64().unwrap();
+        assert!(before - after > u64::from(cost_of(4)));
+        assert_eq!(a.preview_as(KIND_TEXT, 4, "Ada")["cost"].as_u64().unwrap(), u64::from(cost_of(4)));
+        let announced = a.state.outbox.iter().find(|item| item.text.starts_with("nick:")).unwrap();
+        assert_eq!(b.accept(&announced.wire).unwrap(), "ok");
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        assert_eq!(b.balance_json()["name"], "Ada");
+        drop(a);
+        let a = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
+        assert_eq!(a.preview_as(KIND_TEXT, 4, "Ada")["rename"], false);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

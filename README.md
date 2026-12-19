@@ -8,9 +8,9 @@ The mailbox is a Cloudflare Worker at <https://luar.makarka7923.workers.dev>. It
 
 ## Meeting
 
-One person chooses the size and shows a still code. The other points a camera at it, sees the size, and can refuse. If they agree, that phone starts changing the code quickly, and the first phone reads it. When the reader shows a check, the shower taps Finish. Both phones already hold the same bytes.
+Both people pick the same amount. One phone shows a moving code. The other reads it. Each phone checks that it has room before the code starts. If the amounts differ, the first block stops the meeting and says so. The chat is saved on both phones only after the reader shows a check and the shower shows a saved mark. A tap by itself does not create a chat.
 
-After that they can write notes, add reactions and stickers, and send photos. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
+After that they can write notes and send photos. The composer names the cost before a note goes out. A new name rides along with the next note. A photo is compressed, and the price is named again before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone.
 
 When the stock runs out, the same meeting is repeated for that chat. New blocks are written on the end.
 

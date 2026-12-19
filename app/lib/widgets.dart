@@ -15,9 +15,18 @@ class QrView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    return AspectRatio(
-      aspectRatio: 1,
-      child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
+    return ClipRRect(
+      borderRadius: luarRadius,
+      child: ColoredBox(
+        color: light,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: CustomPaint(painter: _QrPainter(modules, width, light, dark, dpr)),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -144,4 +153,149 @@ class _StickerPainter extends CustomPainter {
   bool shouldRepaint(covariant _StickerPainter old) => old.id != id || old.color != color;
 }
 
-const stickerIds = ['luar:sun', 'luar:wave', 'luar:star', 'luar:arrow', 'luar:check'];
+class PadSlider extends StatelessWidget {
+  const PadSlider({super.key, required this.value, required this.maxBytes, required this.onChanged});
+  final int value;
+  final int maxBytes;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final maxBytes = this.maxBytes < meetingPair ? meetingPair : this.maxBytes;
+    final current = value.clamp(meetingPair, maxBytes);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(border: Border.all(color: lime, width: 2), borderRadius: luarRadius),
+          child: SliderTheme(
+            data: const SliderThemeData(
+              activeTrackColor: lime,
+              inactiveTrackColor: ink,
+              thumbColor: lime,
+              overlayColor: ink,
+              trackHeight: 4,
+            ),
+            child: Slider(
+              min: meetingPair.toDouble(),
+              max: maxBytes.toDouble(),
+              value: current.toDouble(),
+              onChanged: maxBytes == meetingPair ? null : (raw) => onChanged(snapMeeting(raw.round(), maxBytes)),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(height: 36, child: _TickRow(maxBytes: maxBytes)),
+      ],
+    );
+  }
+}
+
+class _TickRow extends StatelessWidget {
+  const _TickRow({required this.maxBytes});
+  final int maxBytes;
+
+  @override
+  Widget build(BuildContext context) {
+    final ticks = padTicks(maxBytes);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final span = (maxBytes - meetingPair).toDouble();
+        var lastLabel = -80.0;
+        final marks = <Widget>[];
+        final limit = math.max(0.0, box.maxWidth - 56);
+        for (final tick in ticks) {
+          final x = span <= 0 ? 0.0 : (tick - meetingPair) / span * box.maxWidth;
+          final showLabel = x - lastLabel >= 56;
+          if (showLabel) lastLabel = x;
+          marks.add(Positioned(
+            left: (x - 28).clamp(0.0, limit).toDouble(),
+            width: 56,
+            child: Column(
+              children: [
+                Container(width: 2, height: 8, color: lime),
+                if (showLabel) Text(bytesLabel(tick), style: const TextStyle(fontSize: 10), textAlign: TextAlign.center),
+              ],
+            ),
+          ));
+        }
+        return Stack(clipBehavior: Clip.none, children: marks);
+      },
+    );
+  }
+}
+
+class MeetIcon extends StatelessWidget {
+  const MeetIcon({super.key, required this.icon, required this.tooltip, this.onPressed});
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: ink,
+        shape: const RoundedRectangleBorder(borderRadius: luarRadius, side: BorderSide(color: lime, width: 2)),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: const BorderRadius.all(Radius.circular(16)),
+          child: SizedBox(height: 52, child: Icon(icon, color: lime)),
+        ),
+      ),
+    );
+  }
+}
+
+class DownloadFill extends StatelessWidget {
+  const DownloadFill({super.key, required this.label, required this.progress});
+  final String label;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final fraction = progress.clamp(0.0, 1.0);
+    const style = TextStyle(fontWeight: FontWeight.w600, fontSize: 16);
+    return ClipRRect(
+      borderRadius: luarRadius,
+      child: SizedBox(
+        height: 52,
+        width: double.infinity,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: ink,
+            border: Border.all(color: lime, width: 2),
+            borderRadius: luarRadius,
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (fraction > 0)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(widthFactor: fraction, child: const ColoredBox(color: lime)),
+                ),
+              Center(child: Text(label, style: style.copyWith(color: lime))),
+              ClipRect(
+                clipper: _LeftClip(fraction),
+                child: Center(child: Text(label, style: style.copyWith(color: ink))),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LeftClip extends CustomClipper<Rect> {
+  _LeftClip(this.fraction);
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+
+  @override
+  bool shouldReclip(covariant _LeftClip old) => old.fraction != fraction;
+}

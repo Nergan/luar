@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:luar/format.dart';
 import 'package:luar/online_dot.dart';
 import 'package:luar/pages/how.dart';
 import 'package:luar/theme.dart';
@@ -57,6 +58,28 @@ void main() {
     final code = tester.widget<QrView>(find.byType(QrView));
     expect(code.light, lime);
     expect(code.dark, ink);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('the slider leaves a reserve and matches the camera hold', () {
+    expect(meetingCeiling(0), 25 * 1024 * 1024);
+    expect(meetingCeiling(200 * 1024), 0);
+    expect(meetingCeiling(25 * 1024 * 1024), 20 * 1024 * 1024);
+    expect(meetingSeconds(256 * 1024), 271);
+    expect(meetingSeconds(5 * 1024 * 1024), 4162);
+    expect(padTicks(25 * 1024 * 1024), contains(1024 * 1024));
+    expect(padTicks(512 * 1024), [256 * 1024, 512 * 1024]);
+  });
+
+  testWidgets('a download fills from the left and keeps both colors', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: DownloadFill(label: 'Downloading 40%', progress: 0.4)),
+      ),
+    );
+    expect(find.text('Downloading 40%'), findsNWidgets(2));
+    final styles = tester.widgetList<Text>(find.text('Downloading 40%')).map((text) => text.style?.color).toList();
+    expect(styles, containsAll([lime, ink]));
     expect(tester.takeException(), isNull);
   });
 }

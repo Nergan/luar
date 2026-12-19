@@ -16,11 +16,25 @@ class QrFrame {
 }
 
 class ScanPoll {
-  const ScanPoll({required this.done, required this.total, required this.complete, this.request});
+  const ScanPoll({
+    required this.done,
+    required this.total,
+    required this.symbols,
+    required this.complete,
+    required this.failed,
+    this.payload,
+  });
   final int done;
   final int total;
+  final int symbols;
   final bool complete;
-  final Uint8List? request;
+  final bool failed;
+  final Uint8List? payload;
+
+  String get error {
+    if (!failed || payload == null) return '';
+    return utf8.decode(payload!, allowMalformed: true);
+  }
 }
 
 class Bridge {
@@ -103,19 +117,24 @@ class Bridge {
     final done = calloc<Int32>();
     final total = calloc<Int32>();
     final complete = calloc<Int32>();
+    final symbols = calloc<Int32>();
     final out = calloc<Uint8>(4096);
     try {
-      final count = fn(_core, done, total, complete, out, 4096);
+      final count = fn(_core, done, total, complete, symbols, out, 4096);
+      final code = complete.value;
       return ScanPoll(
         done: done.value,
         total: total.value,
-        complete: complete.value == 1,
-        request: count > 0 ? Uint8List.fromList(out.asTypedList(count)) : null,
+        symbols: symbols.value,
+        complete: code == 1,
+        failed: code < 0,
+        payload: count > 0 ? Uint8List.fromList(out.asTypedList(count)) : null,
       );
     } finally {
       calloc.free(done);
       calloc.free(total);
       calloc.free(complete);
+      calloc.free(symbols);
       calloc.free(out);
     }
   }
@@ -282,7 +301,7 @@ typedef _FrameC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Pointer<
 typedef _FrameD = int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>);
 typedef _SubmitC = Int32 Function(Pointer<Void>, Pointer<Uint8>, IntPtr, Int32, Int32, Int32, Int32, Int32);
 typedef _SubmitD = int Function(Pointer<Void>, Pointer<Uint8>, int, int, int, int, int, int);
-typedef _PollC = Int32 Function(Pointer<Void>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, IntPtr);
-typedef _PollD = int Function(Pointer<Void>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, int);
+typedef _PollC = Int32 Function(Pointer<Void>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, IntPtr);
+typedef _PollD = int Function(Pointer<Void>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, int);
 typedef _ResetC = Int32 Function(Pointer<Void>);
 typedef _ResetD = int Function(Pointer<Void>);

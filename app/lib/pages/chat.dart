@@ -26,17 +26,18 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _text = TextEditingController();
-  final _name = TextEditingController();
   Timer? _poll;
   Map<String, dynamic> balance = {};
   List<Map<String, dynamic>> messages = [];
   String error = '';
+  String title = '';
   int? cost;
+  bool rename = false;
 
   @override
   void initState() {
     super.initState();
-    _name.text = widget.name;
+    title = widget.name;
     _text.addListener(_preview);
     _refresh();
     _poll = Timer.periodic(const Duration(seconds: 4), (_) => _refresh(quiet: true));
@@ -46,7 +47,6 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     _poll?.cancel();
     _text.dispose();
-    _name.dispose();
     super.dispose();
   }
 
@@ -63,6 +63,7 @@ class _ChatPageState extends State<ChatPage> {
       if (!mounted || generation != _previewGen) return;
       setState(() {
         cost = (reply['cost'] as num?)?.toInt();
+        rename = reply['rename'] == true;
         error = reply['ok'] == true ? '' : '${reply['error'] ?? ''}';
       });
     }));
@@ -80,6 +81,8 @@ class _ChatPageState extends State<ChatPage> {
     setState(() {
       messages = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
       balance = Map<String, dynamic>.from(reply['balance'] as Map? ?? {});
+      final next = '${balance['name'] ?? ''}';
+      if (next.isNotEmpty) title = next;
       error = '';
     });
   }
@@ -93,15 +96,6 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     _text.clear();
-    await _refresh();
-  }
-
-  Future<void> _sendNote(String kind, String text) async {
-    final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': kind, 'text': text});
-    if (reply['ok'] != true) {
-      setState(() => error = '${reply['error']}');
-      return;
-    }
     await _refresh();
   }
 
@@ -131,7 +125,11 @@ class _ChatPageState extends State<ChatPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Send this photo?'),
-        content: Text('It will spend ${bytesLabel(costBytes)} of Luarzinho. The last block stays reserved for text.'),
+        content: Text(
+          preview['rename'] == true
+              ? 'It will spend ${bytesLabel(costBytes)} of Luarzinho, including your new name. The last block stays reserved for text.'
+              : 'It will spend ${bytesLabel(costBytes)} of Luarzinho. The last block stays reserved for text.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
@@ -148,35 +146,10 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _react(String emoji) async {
-    await _sendNote('reaction', emoji);
-  }
-
-  Future<void> _sticker() async {
-    final id = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Sticker'),
-        content: Wrap(
-          spacing: 8,
-          children: [
-            for (final sticker in stickerIds)
-              GestureDetector(onTap: () => Navigator.pop(context, sticker), child: StickerMark(id: sticker)),
-          ],
-        ),
-      ),
-    );
-    if (id != null) await _sendNote('sticker', id);
-  }
-
   Future<void> _gift() async {
     final reply = await widget.session.command({'op': 'gift', 'conv': widget.conv});
     setState(() => error = reply['ok'] == true ? 'One spare block was handed over.' : '${reply['error']}');
     await _refresh();
-  }
-
-  Future<void> _rename() async {
-    await widget.session.command({'op': 'rename', 'conv': widget.conv, 'name': _name.text.trim()});
   }
 
   Future<File?> _media(String id) async {
@@ -192,11 +165,7 @@ class _ChatPageState extends State<ChatPage> {
     final nudge = balance['gift_nudge'] == true;
     return Scaffold(
       appBar: AppBar(
-        title: TextField(
-          controller: _name,
-          decoration: const InputDecoration(border: InputBorder.none, enabledBorder: InputBorder.none, focusedBorder: InputBorder.none, filled: false),
-          onSubmitted: (_) => _rename(),
-        ),
+        title: Text(title.isEmpty ? 'In person' : title),
         actions: [
           IconButton(
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MeetPage(session: widget.session, conv: widget.conv))),
@@ -237,7 +206,7 @@ class _ChatPageState extends State<ChatPage> {
               itemCount: messages.length,
               itemBuilder: (context, index) {
                 final message = messages[messages.length - 1 - index];
-                return _Bubble(message: message, media: _media, onReact: _react);
+                return _Bubble(message: message, media: _media);
               },
             ),
           ),
@@ -247,13 +216,12 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (cost != null) Text('This note spends ${bytesLabel(cost!)}'),
+                if (cost != null)
+                  Text(rename ? 'This note spends ${bytesLabel(cost!)} and tells them your new name.' : 'This note spends ${bytesLabel(cost!)}'),
                 const SizedBox(height: 8),
                 Row(
                   children: [
                     IconButton(onPressed: _photo, icon: const Icon(Icons.image_outlined, color: lime)),
-                    IconButton(onPressed: _sticker, icon: const Icon(Icons.interests_outlined, color: lime)),
-                    IconButton(onPressed: () => _react('👍'), icon: const Icon(Icons.thumb_up_alt_outlined, color: lime)),
                     Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'Note'))),
                     const SizedBox(width: 8),
                     IconButton(onPressed: _sendText, icon: const Icon(Icons.send, color: lime)),
@@ -284,10 +252,9 @@ String _statusLabel(String status) {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.media, required this.onReact});
+  const _Bubble({required this.message, required this.media});
   final Map<String, dynamic> message;
   final Future<File?> Function(String id) media;
-  final Future<void> Function(String emoji) onReact;
 
   @override
   Widget build(BuildContext context) {
@@ -296,7 +263,7 @@ class _Bubble extends StatelessWidget {
     final text = '${message['text']}';
     final status = '${message['status']}';
     if (kind == 'service') {
-      if (text == 'need-gift') return const SizedBox.shrink();
+      if (text == 'need-gift' || text.startsWith('nick:')) return const SizedBox.shrink();
       final line = text.startsWith('gift:') ? 'A block of Luarzinho changed hands.' : text;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Center(child: Text(line, textAlign: TextAlign.center)));
     }
@@ -304,19 +271,7 @@ class _Bubble extends StatelessWidget {
     final foreground = mine ? ink : lime;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
-        onLongPress: () async {
-          const choices = ['👍', '❤️', '😂', '😮', '😢'];
-          final picked = await showDialog<String>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('Reaction'),
-              content: Wrap(spacing: 12, children: [for (final emoji in choices) GestureDetector(onTap: () => Navigator.pop(context, emoji), child: Text(emoji, style: const TextStyle(fontSize: 28)))]),
-            ),
-          );
-          if (picked != null) await onReact(picked);
-        },
-        child: Container(
+      child: Container(
           margin: const EdgeInsets.symmetric(vertical: 4),
           padding: const EdgeInsets.all(10),
           constraints: const BoxConstraints(maxWidth: 280),
@@ -343,7 +298,6 @@ class _Bubble extends StatelessWidget {
             ),
           ),
         ),
-      ),
     );
   }
 }

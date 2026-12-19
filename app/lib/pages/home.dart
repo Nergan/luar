@@ -8,6 +8,7 @@ import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update.dart';
+import '../widgets.dart';
 import 'chat.dart';
 import 'how.dart';
 import 'meet.dart';
@@ -22,6 +23,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final _nick = TextEditingController();
   List<Map<String, dynamic>> chats = [];
   ReleaseUpdate? update;
   double progress = 0;
@@ -29,12 +31,20 @@ class _HomePageState extends State<HomePage> {
   String error = '';
   bool online = false;
   Timer? _link;
+  Timer? _nickTimer;
   bool _probing = false;
+  bool _loadingNick = true;
+  int free = 0;
+  int ceiling = meetingCap;
+  int chosen = 1024 * 1024;
 
   @override
   void initState() {
     super.initState();
+    _nick.addListener(_queueNick);
     _reload();
+    _loadNick();
+    _room();
     _updates();
     _probe();
     _link = Timer.periodic(const Duration(seconds: 2), (_) => _probe());
@@ -43,7 +53,46 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _link?.cancel();
+    _nickTimer?.cancel();
+    _nick.dispose();
     super.dispose();
+  }
+
+  void _queueNick() {
+    if (_loadingNick) return;
+    _nickTimer?.cancel();
+    _nickTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_saveNick());
+    });
+  }
+
+  Future<bool> _saveNick() async {
+    final reply = await widget.session.command({'op': 'set_profile', 'nick': _nick.text});
+    if (!mounted) return reply['ok'] == true;
+    if (reply['ok'] != true) {
+      setState(() => error = '${reply['error']}');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _loadNick() async {
+    final reply = await widget.session.command({'op': 'profile'});
+    if (!mounted) return;
+    _loadingNick = true;
+    _nick.text = '${reply['nick'] ?? ''}';
+    _loadingNick = false;
+  }
+
+  Future<void> _room() async {
+    final bytes = await deviceFreeBytes();
+    if (!mounted) return;
+    final cap = meetingCeiling(bytes);
+    setState(() {
+      free = bytes;
+      ceiling = cap;
+      chosen = cap == 0 ? 0 : defaultMeeting(cap);
+    });
   }
 
   Future<void> _probe() async {
@@ -64,7 +113,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       chats = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
-      error = reply['ok'] == false ? '${reply['error']}' : '';
+      if (reply['ok'] == false) error = '${reply['error']}';
     });
   }
 
@@ -90,19 +139,45 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _meet(bool show) async {
+    if (ceiling < meetingPair) {
+      setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
+      return;
+    }
+    if (!await _saveNick()) return;
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MeetPage(session: widget.session, size: chosen, show: show, freeBytes: free),
+      ),
+    );
+    await _reload();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Luar'),
-            const SizedBox(width: 8),
-            OnlineDot(online: online),
-          ],
+        title: TextField(
+          controller: _nick,
+          style: const TextStyle(color: lime, fontSize: 20, fontWeight: FontWeight.w600),
+          cursorColor: lime,
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+            hintText: 'Your name',
+            isDense: true,
+            contentPadding: EdgeInsets.zero,
+            filled: false,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+          ),
+          onSubmitted: (_) => _saveNick(),
         ),
         actions: [
+          Padding(padding: const EdgeInsets.only(right: 4), child: OnlineDot(online: online)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),
         ],
@@ -119,7 +194,9 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   Text('Luar ${update!.version} is ready.'),
                   const SizedBox(height: 8),
-                  FilledButton(onPressed: installing ? null : _install, child: Text(installing ? 'Downloading ${(progress * 100).round()}%' : 'Install update')),
+                  installing
+                      ? DownloadFill(label: 'Downloading ${(progress * 100).round()}%', progress: progress)
+                      : FilledButton(onPressed: _install, child: const Text('Install update')),
                 ],
               ),
             ),
@@ -128,7 +205,7 @@ class _HomePageState extends State<HomePage> {
             child: chats.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.all(24),
-                    child: Text('No Luarzinho yet. Meet someone in person, point the cameras at each other, and both phones will keep the same pad.'),
+                    child: Text('No chats yet. Choose how much Luarzinho to keep, then one phone shows the code and the other scans it.'),
                   )
                 : ListView.builder(
                     itemCount: chats.length,
@@ -161,13 +238,32 @@ class _HomePageState extends State<HomePage> {
                   ),
           ),
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: FilledButton(
-              onPressed: () async {
-                await Navigator.push(context, MaterialPageRoute(builder: (_) => MeetPage(session: widget.session)));
-                await _reload();
-              },
-              child: const Text('Meet'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (room) ...[
+                  Text('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.'),
+                  const SizedBox(height: 8),
+                  PadSlider(value: chosen, maxBytes: ceiling, onChanged: (value) => setState(() => chosen = value)),
+                  const SizedBox(height: 4),
+                  Text(
+                    free > 0
+                        ? 'Both phones must pick the same amount. Luar leaves some free space, and a meeting stops at 25 MB.'
+                        : 'Free space could not be read, so the slider stops at 25 MB. Both phones must pick the same amount.',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ] else
+                  const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: MeetIcon(icon: Icons.qr_code_2, tooltip: 'Show a code', onPressed: () => _meet(true))),
+                    const SizedBox(width: 12),
+                    Expanded(child: MeetIcon(icon: Icons.photo_camera_outlined, tooltip: 'Scan a code', onPressed: () => _meet(false))),
+                  ],
+                ),
+              ],
             ),
           ),
         ],

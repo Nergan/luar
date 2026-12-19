@@ -12,57 +12,58 @@ import '../format.dart';
 import '../scan_frame.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../update.dart';
 import '../widgets.dart';
 import 'chat.dart';
 
-enum _Step { pick, size, request, scanRequest, confirm, entropy, show, scanPad, matched }
+enum _Phase { choose, show, scan, holdCheck, scanCheck, holdKept, scanKept }
+
+enum _Look { pad, check, kept }
 
 class MeetPage extends StatefulWidget {
-  const MeetPage({super.key, required this.session, this.conv = ''});
+  const MeetPage({super.key, required this.session, this.conv = '', this.size = 0, this.show = false, this.freeBytes = 0});
   final Session session;
   final String conv;
+  final int size;
+  final bool show;
+  final int freeBytes;
 
   @override
   State<MeetPage> createState() => _MeetPageState();
 }
 
 class _MeetPageState extends State<MeetPage> {
-  _Step step = _Step.pick;
+  _Phase phase = _Phase.choose;
   String error = '';
-  List<Map<String, dynamic>> presets = [];
-  final _custom = TextEditingController();
-  int chosen = 0;
+  int ceiling = meetingCap;
+  int chosen = 1024 * 1024;
+  int free = 0;
   int seconds = 0;
-  Uint8List? requestBytes;
-  List<int> requestModules = const [];
-  int requestWidth = 0;
   CameraController? camera;
   Timer? pump;
   Timer? frames;
   CameraLuma? pending;
   bool closing = false;
+  bool ticking = false;
   int done = 0;
   int total = 0;
+  int symbols = 0;
   int round = 0;
   int segment = 0;
   List<int> liveModules = const [];
   int liveWidth = 0;
-  bool scanningPad = false;
-  String matchedConv = '';
+  _Look look = _Look.pad;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_loadPresets());
-  }
-
-  Future<void> _loadPresets() async {
-    final reply = await widget.session.command({'op': 'presets'});
-    final raw = reply['presets'];
-    if (!mounted || raw is! List) return;
-    setState(() {
-      presets = raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList();
-    });
+    free = widget.freeBytes;
+    chosen = widget.size;
+    if (widget.size > 0) {
+      unawaited(widget.show ? _startShow() : _startScan());
+    } else {
+      unawaited(_prepareChooser());
+    }
   }
 
   @override
@@ -70,43 +71,119 @@ class _MeetPageState extends State<MeetPage> {
     pump?.cancel();
     frames?.cancel();
     camera?.dispose();
-    _custom.dispose();
     unawaited(widget.session.command({'op': 'cancel'}));
     widget.session.setMeeting(false);
     super.dispose();
   }
 
-  Future<void> _beginReceive(int size) async {
-    final reply = await widget.session.command({
-      'op': 'start_receive',
-      'size': size,
-      'conv': widget.conv,
+  Future<void> _prepareChooser() async {
+    final bytes = free > 0 ? free : await deviceFreeBytes();
+    if (!mounted) return;
+    final cap = meetingCeiling(bytes);
+    setState(() {
+      free = bytes;
+      ceiling = cap;
+      chosen = cap == 0 ? 0 : defaultMeeting(cap);
     });
+  }
+
+  Future<String> _nick() async {
+    final reply = await widget.session.command({'op': 'profile'});
+    return '${reply['nick'] ?? ''}';
+  }
+
+  Future<Uint8List> _entropy() async {
+    final entropy = BytesBuilder();
+    StreamSubscription<AccelerometerEvent>? motion;
+    try {
+      motion = accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((event) {
+        if (entropy.length > 4000) return;
+        entropy.addByte((event.x * 16).round() & 0xff);
+        entropy.addByte((event.y * 16).round() & 0xff);
+        entropy.addByte((event.z * 16).round() & 0xff);
+      });
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await motion?.cancel();
+    entropy.add(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
+    return entropy.toBytes();
+  }
+
+  Future<void> _startShow() async {
+    frames?.cancel();
+    setState(() {
+      phase = _Phase.show;
+      error = '';
+      liveWidth = 0;
+    });
+    final entropy = await _entropy();
+    final nick = await _nick();
+    final reply = await widget.session.command({
+      'op': 'start_show',
+      'size': chosen,
+      'conv': widget.conv,
+      'nick': nick,
+      'free': free,
+      'entropy_b64': base64Encode(entropy),
+    });
+    if (!mounted) return;
     if (reply['ok'] != true) {
       setState(() => error = '${reply['error']}');
       return;
     }
-    final modules = base64Decode('${reply['modules_b64']}');
+    final summary = Map<String, dynamic>.from(reply['summary'] as Map? ?? {});
     widget.session.setMeeting(true);
     setState(() {
-      chosen = (reply['bytes'] as num?)?.toInt() ?? size;
-      seconds = (reply['seconds'] as num?)?.toInt() ?? 0;
-      requestModules = modules;
-      requestWidth = (reply['width'] as num).toInt();
-      step = _Step.request;
-      error = '';
+      chosen = (summary['bytes'] as num?)?.toInt() ?? chosen;
+      seconds = (summary['seconds'] as num?)?.toInt() ?? meetingSeconds(chosen);
+      total = 1 + chosen ~/ (64 * 1024);
     });
+    frames = Timer.periodic(const Duration(milliseconds: 80), (_) {
+      unawaited(_tick());
+    });
+    await _tick();
   }
 
-  Future<void> _openCamera({required bool pad}) async {
+  Future<void> _startScan() async {
+    final nick = await _nick();
+    final reply = await widget.session.command({
+      'op': 'start_receive',
+      'size': chosen,
+      'conv': widget.conv,
+      'nick': nick,
+      'free': free,
+    });
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      setState(() {
+        phase = _Phase.scan;
+        error = '${reply['error']}';
+      });
+      return;
+    }
+    widget.session.setMeeting(true);
+    setState(() {
+      chosen = (reply['bytes'] as num?)?.toInt() ?? chosen;
+      seconds = (reply['seconds'] as num?)?.toInt() ?? meetingSeconds(chosen);
+      total = (reply['total'] as num?)?.toInt() ?? (1 + chosen ~/ (64 * 1024));
+      done = 0;
+      symbols = 0;
+      error = '';
+    });
+    await _openCamera(_Look.pad);
+  }
+
+  Future<void> _openCamera(_Look next) async {
     try {
-      await _openCameraInner(pad: pad);
+      await _openCameraInner(next);
     } catch (_) {
       if (mounted) setState(() => error = 'The camera did not start.');
     }
   }
 
-  Future<void> _openCameraInner({required bool pad}) async {
+  Future<void> _openCameraInner(_Look next) async {
+    frames?.cancel();
+    await _stopCamera();
     final allowed = await Permission.camera.request();
     if (!allowed.isGranted) {
       setState(() => error = 'Luar needs the camera for this meeting.');
@@ -125,15 +202,17 @@ class _MeetPageState extends State<MeetPage> {
     final controller = CameraController(back, ResolutionPreset.veryHigh, enableAudio: false, imageFormatGroup: ImageFormatGroup.yuv420);
     await controller.initialize();
     await widget.session.bridge?.resetScan();
-    scanningPad = pad;
     closing = false;
+    look = next;
     camera = controller;
     widget.session.setMeeting(true);
     setState(() {
-      step = pad ? _Step.scanPad : _Step.scanRequest;
+      phase = switch (next) {
+        _Look.pad => _Phase.scan,
+        _Look.check => _Phase.scanCheck,
+        _Look.kept => _Phase.scanKept,
+      };
       error = '';
-      done = 0;
-      total = 0;
     });
     await controller.startImageStream(_onCamera);
     pump?.cancel();
@@ -166,47 +245,97 @@ class _MeetPageState extends State<MeetPage> {
     final frame = pending;
     pending = null;
     final current = widget.session.bridge;
-    if (current == null) return;
+    if (current == null || closing) return;
     if (frame != null) {
-      current.submitFrame(frame.bytes, frame.width, frame.height, frame.stride, frame.pixel, scanningPad);
+      current.submitFrame(frame.bytes, frame.width, frame.height, frame.stride, frame.pixel, look == _Look.pad);
     }
     final result = current.pollScan();
     if (!mounted || closing) return;
-    if (scanningPad) {
+    if (result.failed) {
+      closing = true;
+      setState(() => error = result.error.isEmpty ? 'The meeting stopped.' : result.error);
+      unawaited(_stopCamera());
+      return;
+    }
+    if (look == _Look.pad) {
       setState(() {
+        if (result.total > 0) total = result.total;
         done = result.done;
-        total = result.total;
+        symbols = result.symbols;
       });
       if (result.complete) {
         closing = true;
-        unawaited(_finishPad());
+        unawaited(_showCheck());
       }
       return;
     }
-    final found = result.request;
-    if (found != null && found.length == 42 && found[5] == 0) {
+    final found = result.payload;
+    if (found == null || found.length < 6 || !_luar(found)) return;
+    if (look == _Look.check && found[5] == 2) {
       closing = true;
-      requestBytes = found;
-      final size = found[22] | (found[23] << 8) | (found[24] << 16) | (found[25] << 24);
-      unawaited(_stopCamera());
-      setState(() {
-        chosen = size;
-        step = _Step.confirm;
-      });
+      unawaited(_acceptCheck(found));
+    } else if (look == _Look.kept && found[5] == 3) {
+      closing = true;
+      unawaited(_acceptKept(found));
     }
   }
 
-  Future<void> _finishPad() async {
+  bool _luar(Uint8List bytes) {
+    return bytes[0] == 0x4c && bytes[1] == 0x55 && bytes[2] == 0x41 && bytes[3] == 0x52;
+  }
+
+  Future<void> _showCheck() async {
     await _stopCamera();
-    final reply = await widget.session.command({'op': 'finish_receive'});
+    final reply = await widget.session.command({'op': 'check_qr'});
     if (!mounted) return;
-    if (reply['ok'] == true) {
-      matchedConv = '${reply['conv']}';
-      setState(() => step = _Step.matched);
-    } else {
+    if (reply['ok'] != true) {
       closing = false;
       setState(() => error = '${reply['error']}');
+      return;
     }
+    final modules = base64Decode('${reply['modules_b64']}');
+    setState(() {
+      liveModules = modules;
+      liveWidth = (reply['width'] as num).toInt();
+      phase = _Phase.holdCheck;
+      error = '';
+    });
+  }
+
+  Future<void> _acceptCheck(Uint8List bytes) async {
+    await _stopCamera();
+    final reply = await widget.session.command({'op': 'finish_show', 'check_b64': base64Encode(bytes)});
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      closing = false;
+      setState(() => error = '${reply['error']}');
+      return;
+    }
+    final modules = base64Decode('${reply['modules_b64']}');
+    setState(() {
+      liveModules = modules;
+      liveWidth = (reply['width'] as num).toInt();
+      phase = _Phase.holdKept;
+      error = '';
+      matchedName = '${reply['name'] ?? 'In person'}';
+      matchedConv = '${reply['conv'] ?? widget.conv}';
+    });
+  }
+
+  String matchedConv = '';
+  String matchedName = 'In person';
+
+  Future<void> _acceptKept(Uint8List bytes) async {
+    await _stopCamera();
+    final reply = await widget.session.command({'op': 'finish_receive', 'kept_b64': base64Encode(bytes)});
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      closing = false;
+      setState(() => error = '${reply['error']}');
+      return;
+    }
+    widget.session.setMeeting(false);
+    _openChat('${reply['conv']}', '${reply['name'] ?? 'In person'}');
   }
 
   Future<void> _stopCamera() async {
@@ -223,57 +352,12 @@ class _MeetPageState extends State<MeetPage> {
     await controller.dispose();
   }
 
-  Future<void> _confirmShow() async {
-    final request = requestBytes;
-    if (request == null) return;
-    setState(() => step = _Step.entropy);
-    final entropy = BytesBuilder();
-    StreamSubscription<AccelerometerEvent>? motion;
-    try {
-      motion = accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((event) {
-        if (entropy.length > 4000) return;
-        entropy.addByte((event.x * 16).round() & 0xff);
-        entropy.addByte((event.y * 16).round() & 0xff);
-        entropy.addByte((event.z * 16).round() & 0xff);
-      });
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(seconds: 2));
-    await motion?.cancel();
-    entropy.add(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
-    final reply = await widget.session.command({
-      'op': 'start_show',
-      'request_b64': base64Encode(request),
-      'entropy_b64': base64Encode(entropy.toBytes()),
-    });
-    if (reply['ok'] != true) {
-      setState(() {
-        error = '${reply['error']}';
-        step = _Step.confirm;
-      });
-      return;
-    }
-    final summary = Map<String, dynamic>.from(reply['summary'] as Map? ?? {});
-    widget.session.setMeeting(true);
-    setState(() {
-      chosen = (summary['bytes'] as num?)?.toInt() ?? chosen;
-      seconds = (summary['seconds'] as num?)?.toInt() ?? 0;
-      step = _Step.show;
-      error = '';
-    });
-    frames?.cancel();
-    frames = Timer.periodic(const Duration(milliseconds: 80), (_) {
-      unawaited(_tick());
-    });
-  }
-
-  bool ticking = false;
-
   Future<void> _tick() async {
-    if (ticking) return;
+    if (ticking || phase != _Phase.show) return;
     ticking = true;
     try {
       final frame = await widget.session.bridge?.nextFrame();
-      if (frame == null || !mounted) return;
+      if (frame == null || !mounted || phase != _Phase.show) return;
       setState(() {
         liveModules = frame.modules;
         liveWidth = frame.width;
@@ -288,18 +372,6 @@ class _MeetPageState extends State<MeetPage> {
     }
   }
 
-  Future<void> _finishShow() async {
-    frames?.cancel();
-    final reply = await widget.session.command({'op': 'finish_show'});
-    widget.session.setMeeting(false);
-    if (reply['ok'] != true) {
-      setState(() => error = '${reply['error']}');
-      return;
-    }
-    if (!mounted) return;
-    _openChat('${reply['conv']}', '${reply['name'] ?? 'In person'}');
-  }
-
   void _openChat(String conv, String name) {
     if (widget.conv.isNotEmpty) {
       Navigator.pop(context);
@@ -311,159 +383,122 @@ class _MeetPageState extends State<MeetPage> {
     );
   }
 
+  Future<void> _begin(bool show) async {
+    if (ceiling < meetingPair) {
+      setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
+      return;
+    }
+    if (show) {
+      await _startShow();
+    } else {
+      await _startScan();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (step == _Step.show || step == _Step.scanPad || step == _Step.scanRequest) {
-      return _cameraOrBoard();
+    if (phase == _Phase.show || phase == _Phase.holdCheck || phase == _Phase.holdKept) {
+      return _board();
     }
+    if (phase == _Phase.scan || phase == _Phase.scanCheck || phase == _Phase.scanKept) {
+      return _camera();
+    }
+    final room = ceiling >= meetingPair;
     return Scaffold(
-      appBar: AppBar(title: const Text('Meet')),
+      appBar: AppBar(title: Text(widget.conv.isEmpty ? 'New chat' : 'Add Luarzinho')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           if (error.isNotEmpty) ...[Text(error), const SizedBox(height: 12)],
-          ..._body(),
+          if (room) ...[
+            Text('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.'),
+            const SizedBox(height: 8),
+            PadSlider(value: chosen, maxBytes: ceiling, onChanged: (value) => setState(() => chosen = value)),
+            const SizedBox(height: 8),
+            const Text('Both phones must pick the same amount. The first block stops the meeting if they differ.'),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(child: MeetIcon(icon: Icons.qr_code_2, tooltip: 'Show a code', onPressed: () => _begin(true))),
+                const SizedBox(width: 12),
+                Expanded(child: MeetIcon(icon: Icons.photo_camera_outlined, tooltip: 'Scan a code', onPressed: () => _begin(false))),
+              ],
+            ),
+          ] else
+            const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
         ],
       ),
     );
   }
 
-  List<Widget> _body() {
-    switch (step) {
-      case _Step.pick:
-        return [
-          const Text('Stand close. One phone shows a still code, the other reads it, then the first phone shows the moving code.'),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: () => setState(() => step = _Step.size), child: const Text('I will show the still code')),
-          const SizedBox(height: 8),
-          OutlinedButton(onPressed: () => _openCamera(pad: false), child: const Text('I will read their still code')),
-        ];
-      case _Step.size:
-        return [
-          const Text('You choose how much Luarzinho to record. The other phone can refuse.'),
-          const SizedBox(height: 12),
-          for (final preset in presets) ...[
-            OutlinedButton(
-              onPressed: () => _beginReceive((preset['bytes'] as num).toInt()),
-              child: Text('${preset['label']} · ${meetingTime((preset['seconds'] as num).toInt())} · about ${preset['notes']} short notes'),
-            ),
-            const SizedBox(height: 8),
-          ],
-          TextField(controller: _custom, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Custom size in MB')),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: () {
-              final size = snapSize(_custom.text);
-              if (size == null) {
-                setState(() => error = 'Use a size from 0.25 MB to 25 MB. Luar snaps it to pairs of 128 KB.');
-                return;
-              }
-              _beginReceive(size);
-            },
-            child: const Text('Use this size'),
-          ),
-        ];
-      case _Step.request:
-        return [
-          Text('Hold this still. ${bytesLabel(chosen)}, ${meetingTime(seconds)}.'),
-          const SizedBox(height: 12),
-          ColoredBox(
-            color: lime,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: QrView(modules: requestModules, width: requestWidth),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text('When their screen starts moving, scan it. Do not photograph this code.'),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: () => _openCamera(pad: true), child: const Text('Scan their moving code')),
-        ];
-      case _Step.confirm:
-        return [
-          Text('They asked for ${bytesLabel(chosen)}.'),
-          const SizedBox(height: 8),
-          const Text('Both phones will keep this pad. A photo of the next screen would copy it, so stay close and do not record it.'),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: _confirmShow, child: const Text('Show the moving code')),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: () {
-              requestBytes = null;
-              setState(() => step = _Step.pick);
-            },
-            child: const Text('Decline'),
-          ),
-        ];
-      case _Step.entropy:
-        return const [
-          Text('Move the phone a little.'),
-          SizedBox(height: 8),
-          Text('Luar mixes that motion with the phone’s random generator. The microphone stays off.'),
-        ];
-      case _Step.matched:
-        return [
-          const Text('Luarzinho matches.', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          const Text('Ask them to tap Finish. The pad is already on this phone.'),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: () async {
-              widget.session.setMeeting(false);
-              final conv = matchedConv.isEmpty ? await _latestConv() : matchedConv;
-              if (!mounted) return;
-              _openChat(conv, 'In person');
-            },
-            child: const Text('Open the chat'),
-          ),
-        ];
-      default:
-        return const [];
-    }
-  }
-
-  Future<String> _latestConv() async {
-    final reply = await widget.session.command({'op': 'list'});
-    final raw = reply['chats'];
-    if (raw is List && raw.isNotEmpty && raw.first is Map) {
-      return '${(raw.first as Map)['conv']}';
-    }
-    return widget.conv;
-  }
-
-  Widget _cameraOrBoard() {
-    if (step == _Step.show) {
-      return Scaffold(
-        backgroundColor: ink,
-        body: SafeArea(
-          child: Column(
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('Keep this facing their camera. Tap Finish when they show a check.', style: TextStyle(color: lime)),
-              ),
-              Expanded(
+  Widget _board() {
+    final caption = switch (phase) {
+      _Phase.holdCheck => 'Hold this still. When their screen shows a saved mark, scan it. The chat is not written on this phone yet.',
+      _Phase.holdKept => 'This phone has saved the pad. Keep this up until their chat opens.',
+      _ => 'Keep this facing their camera. Nothing is saved until you scan their check.',
+    };
+    final count = switch (phase) {
+      _Phase.show => total == 0 ? 'Mixing the pad…' : 'Showing ${segment + 1} of $total · lap ${round + 1}',
+      _ => bytesLabel(chosen),
+    };
+    return Scaffold(
+      backgroundColor: ink,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(padding: const EdgeInsets.all(16), child: Text(caption, style: const TextStyle(color: lime))),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: liveWidth == 0
                     ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
                     : QrView(modules: liveModules, width: liveWidth),
               ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Text('Block $segment of $total · pass $round', style: const TextStyle(color: lime)),
-                    const SizedBox(height: 8),
-                    FilledButton(onPressed: _finishShow, child: const Text('Finish')),
-                    if (error.isNotEmpty) Text(error, style: const TextStyle(color: lime)),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Text(count, style: const TextStyle(color: lime)),
+                  if (seconds > 0 && phase == _Phase.show) ...[
+                    const SizedBox(height: 4),
+                    Text(meetingTime(seconds), style: const TextStyle(color: lime, fontSize: 12)),
                   ],
-                ),
+                  const SizedBox(height: 8),
+                  if (phase == _Phase.show && total > 0)
+                    FilledButton(onPressed: () => _openCamera(_Look.check), child: const Text('Scan their check')),
+                  if (phase == _Phase.holdCheck)
+                    FilledButton(onPressed: () => _openCamera(_Look.kept), child: const Text('Scan their saved mark')),
+                  if (phase == _Phase.holdKept)
+                    FilledButton(
+                      onPressed: () {
+                        widget.session.setMeeting(false);
+                        _openChat(matchedConv, matchedName);
+                      },
+                      child: const Text('Open the chat'),
+                    ),
+                  if (error.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(error, style: const TextStyle(color: lime)),
+                  ],
+                  const SizedBox(height: 8),
+                  OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
+  }
+
+  Widget _camera() {
     final preview = camera;
+    final caption = switch (phase) {
+      _Phase.scanCheck => 'Looking for their check',
+      _Phase.scanKept => 'Looking for their saved mark',
+      _ => 'Saved $done of $total · $symbols symbols',
+    };
     return Scaffold(
       backgroundColor: ink,
       body: Stack(
@@ -475,24 +510,17 @@ class _MeetPageState extends State<MeetPage> {
             bottom: 24,
             child: Column(
               children: [
-                Text(
-                  scanningPad ? 'Read $done of $total blocks' : 'Looking for their still code',
-                  style: const TextStyle(color: lime, fontSize: 18),
-                ),
+                Text(caption, style: const TextStyle(color: lime, fontSize: 18)),
+                if (phase == _Phase.scan) ...[
+                  const SizedBox(height: 4),
+                  const Text('This stays in memory until you scan their saved mark.', style: TextStyle(color: lime, fontSize: 12)),
+                ],
                 if (error.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(error, style: const TextStyle(color: lime)),
                 ],
                 const SizedBox(height: 8),
-                OutlinedButton(
-                  onPressed: () async {
-                    await _stopCamera();
-                    await widget.session.command({'op': 'cancel'});
-                    widget.session.setMeeting(false);
-                    if (mounted) setState(() => step = _Step.pick);
-                  },
-                  child: const Text('Cancel'),
-                ),
+                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
               ],
             ),
           ),
