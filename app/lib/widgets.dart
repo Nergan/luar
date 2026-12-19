@@ -153,6 +153,28 @@ class _StickerPainter extends CustomPainter {
   bool shouldRepaint(covariant _StickerPainter old) => old.id != id || old.color != color;
 }
 
+/// Scales [child] until it covers the parent. A 16:9 camera on a taller phone
+/// would otherwise leave an empty band along the bottom.
+class FrameCover extends StatelessWidget {
+  const FrameCover({super.key, required this.aspect, required this.child});
+
+  /// Width divided by height of [child] in the current orientation.
+  final double aspect;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = aspect <= 0 ? 1.0 : aspect;
+    return ClipRect(
+      child: FittedBox(
+        fit: BoxFit.cover,
+        alignment: Alignment.center,
+        child: SizedBox(width: safe, height: 1, child: child),
+      ),
+    );
+  }
+}
+
 class PadSlider extends StatelessWidget {
   const PadSlider({super.key, required this.value, required this.maxBytes, required this.onChanged});
   final int value;

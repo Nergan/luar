@@ -7,6 +7,12 @@ String? pinRejection(String raw) {
   return null;
 }
 
+/// A stand-in name such as `User#123`. [roll] picks a number from 100 to 999.
+String guestName(int roll) {
+  final number = 100 + (roll.abs() % 900);
+  return 'User#$number';
+}
+
 String bytesLabel(int bytes) {
   if (bytes < 1024) return "$bytes B";
   if (bytes < 1024 * 1024) return _amount(bytes / 1024, "KB");

@@ -61,6 +61,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('an unset name becomes User and three digits', () {
+    expect(guestName(0), 'User#100');
+    expect(guestName(23), 'User#123');
+    expect(guestName(899), 'User#999');
+    expect(guestName(900), 'User#100');
+  });
+
+  testWidgets('a 16:9 camera covers the empty band on a taller screen', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 180,
+            height: 400,
+            child: FrameCover(aspect: 9 / 16, child: ColoredBox(key: Key('frame'), color: lime)),
+          ),
+        ),
+      ),
+    );
+    final painted = tester.getRect(find.byKey(const Key('frame')));
+    final screen = tester.getRect(find.byType(FrameCover));
+    expect(painted.left, lessThanOrEqualTo(screen.left + 0.1));
+    expect(painted.top, lessThanOrEqualTo(screen.top + 0.1));
+    expect(painted.right, greaterThanOrEqualTo(screen.right - 0.1));
+    expect(painted.bottom, greaterThanOrEqualTo(screen.bottom - 0.1));
+    expect(tester.takeException(), isNull);
+  });
+
   test('the slider leaves a reserve and matches the camera hold', () {
     expect(meetingCeiling(0), 25 * 1024 * 1024);
     expect(meetingCeiling(200 * 1024), 0);

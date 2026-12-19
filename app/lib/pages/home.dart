@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -34,6 +35,7 @@ class _HomePageState extends State<HomePage> {
   Timer? _nickTimer;
   bool _probing = false;
   bool _loadingNick = true;
+  late final Future<void> _nickReady;
   int free = 0;
   int ceiling = meetingCap;
   int chosen = 1024 * 1024;
@@ -43,7 +45,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _nick.addListener(_queueNick);
     _reload();
-    _loadNick();
+    _nickReady = _loadNick();
     _room();
     _updates();
     _probe();
@@ -79,9 +81,15 @@ class _HomePageState extends State<HomePage> {
   Future<void> _loadNick() async {
     final reply = await widget.session.command({'op': 'profile'});
     if (!mounted) return;
-    _loadingNick = true;
-    _nick.text = '${reply['nick'] ?? ''}';
-    _loadingNick = false;
+    final stored = '${reply['nick'] ?? ''}'.trim();
+    final typed = _nick.text.trim();
+    final nick = stored.isNotEmpty ? stored : (typed.isNotEmpty ? typed : guestName(Random().nextInt(1 << 31)));
+    if (_nick.text != nick) {
+      _loadingNick = true;
+      _nick.text = nick;
+      _loadingNick = false;
+    }
+    if (stored.isEmpty) await _saveNick();
   }
 
   Future<void> _room() async {
@@ -143,6 +151,13 @@ class _HomePageState extends State<HomePage> {
     if (ceiling < meetingPair) {
       setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
       return;
+    }
+    await _nickReady;
+    if (!mounted) return;
+    if (_nick.text.trim().isEmpty) {
+      _loadingNick = true;
+      _nick.text = guestName(Random().nextInt(1 << 31));
+      _loadingNick = false;
     }
     if (!await _saveNick()) return;
     if (!mounted) return;

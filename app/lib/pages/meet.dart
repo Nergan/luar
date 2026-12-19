@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
@@ -89,7 +90,11 @@ class _MeetPageState extends State<MeetPage> {
 
   Future<String> _nick() async {
     final reply = await widget.session.command({'op': 'profile'});
-    return '${reply['nick'] ?? ''}';
+    final stored = '${reply['nick'] ?? ''}'.trim();
+    if (stored.isNotEmpty) return stored;
+    final nick = guestName(Random().nextInt(1 << 31));
+    await widget.session.command({'op': 'set_profile', 'nick': nick});
+    return nick;
   }
 
   Future<Uint8List> _entropy() async {
@@ -499,29 +504,45 @@ class _MeetPageState extends State<MeetPage> {
       _Phase.scanKept => 'Looking for their saved mark',
       _ => 'Saved $done of $total · $symbols symbols',
     };
+    final ready = preview != null && preview.value.isInitialized;
+    final turned = ready ? preview.value.deviceOrientation : DeviceOrientation.portraitUp;
+    final landscape = turned == DeviceOrientation.landscapeLeft || turned == DeviceOrientation.landscapeRight;
+    final buffer = ready ? preview.value.aspectRatio : 0.0;
+    final picture = buffer <= 0 ? 1.0 : (landscape ? buffer : 1 / buffer);
     return Scaffold(
       backgroundColor: ink,
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          if (preview != null && preview.value.isInitialized) CameraPreview(preview),
+          if (ready) Positioned.fill(child: FrameCover(aspect: picture, child: CameraPreview(preview))),
           Positioned(
             left: 16,
             right: 16,
-            bottom: 24,
-            child: Column(
-              children: [
-                Text(caption, style: const TextStyle(color: lime, fontSize: 18)),
-                if (phase == _Phase.scan) ...[
-                  const SizedBox(height: 4),
-                  const Text('This stays in memory until you scan their saved mark.', style: TextStyle(color: lime, fontSize: 12)),
-                ],
-                if (error.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(error, style: const TextStyle(color: lime)),
-                ],
-                const SizedBox(height: 8),
-                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-              ],
+            bottom: 24 + MediaQuery.paddingOf(context).bottom,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: ink,
+                borderRadius: luarRadius,
+                border: Border.all(color: lime, width: 2),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  children: [
+                    Text(caption, style: const TextStyle(color: lime, fontSize: 18)),
+                    if (phase == _Phase.scan) ...[
+                      const SizedBox(height: 4),
+                      const Text('This stays in memory until you scan their saved mark.', style: TextStyle(color: lime, fontSize: 12)),
+                    ],
+                    if (error.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(error, style: const TextStyle(color: lime)),
+                    ],
+                    const SizedBox(height: 8),
+                    OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
