@@ -402,10 +402,8 @@ class NearLink {
 
   void _keep(DiscoveredEventArgs event) {
     final mark = _markOf(event.advertisement);
-    if (mark != null && _sameBytes(mark, _mark)) return;
-    final listed = mark != null || event.advertisement.serviceUUIDs.contains(luarService);
-    if (!listed) return;
-    final id = mark == null ? event.peripheral.uuid.toString() : _hex(mark);
+    if (!otherLuarMark(mark, _mark)) return;
+    final id = _hex(mark!);
     final name = event.advertisement.name?.trim();
     _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
     _dropStale();
@@ -442,15 +440,13 @@ class NearLink {
       includedServices: const [],
       characteristics: [_local!],
     ));
-    final mark = ManufacturerSpecificData(id: _markId, data: Uint8List.fromList(_mark));
+    // The list keeps a phone only when this mark is in the advert. The GATT
+    // service is still there after a tap. Other Bluetooth devices are left out.
+    final mark = ManufacturerSpecificData(id: _markId, data: luarMark(_mark));
     try {
-      await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
+      await _peripheral.startAdvertising(Advertisement(name: name, manufacturerSpecificData: [mark]));
     } catch (_) {
-      try {
-        await _peripheral.startAdvertising(Advertisement(name: 'Luar', serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
-      } catch (_) {
-        await _peripheral.startAdvertising(Advertisement(serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
-      }
+      await _peripheral.startAdvertising(Advertisement(manufacturerSpecificData: [mark]));
     }
   }
 
@@ -494,7 +490,7 @@ class NearLink {
   Uint8List? _markOf(Advertisement advertisement) {
     try {
       for (final item in advertisement.manufacturerSpecificData) {
-        if (item.id == _markId && item.data.length >= 4) return Uint8List.sublistView(item.data, 0, 4);
+        if (item.id == _markId && item.data.length >= 8) return Uint8List.sublistView(item.data, 0, 8);
       }
     } catch (_) {}
     return null;
@@ -521,14 +517,6 @@ class NearLink {
   void _stay() {
     _gone?.cancel();
     _gone = null;
-  }
-
-  bool _sameBytes(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
   }
 
   String _hex(List<int> bytes) => bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();

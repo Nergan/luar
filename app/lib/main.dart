@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'pages/home.dart';
@@ -8,8 +9,16 @@ import 'service.dart';
 import 'session.dart';
 import 'theme.dart';
 
+double _inset(double padding, double viewPadding) => padding > viewPadding ? padding : viewPadding;
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Color(0x00000000),
+    systemNavigationBarColor: Color(0x00000000),
+    systemNavigationBarContrastEnforced: false,
+  ));
   runApp(const LuarApp());
 }
 
@@ -92,6 +101,25 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
       title: 'Luar',
       debugShowCheckedModeBanner: false,
       theme: luarTheme(),
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        final inset = EdgeInsets.fromLTRB(
+          _inset(media.padding.left, media.viewPadding.left),
+          _inset(media.padding.top, media.viewPadding.top),
+          _inset(media.padding.right, media.viewPadding.right),
+          _inset(media.padding.bottom, media.viewPadding.bottom),
+        );
+        return ColoredBox(
+          color: ink,
+          child: Padding(
+            padding: inset,
+            child: MediaQuery(
+              data: media.copyWith(padding: EdgeInsets.zero, viewPadding: EdgeInsets.zero),
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+        );
+      },
       home: ListenableBuilder(
         listenable: session,
         builder: (context, _) {

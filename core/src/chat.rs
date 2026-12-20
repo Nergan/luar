@@ -214,14 +214,11 @@ fn note_status(state: &State, item: &Hist) -> &'static str {
     if out.delivered {
         return "sent";
     }
-    if out.on_server {
-        // Accepted by the mailbox, still waiting for the other phone.
-        return "sending";
-    }
-    if !out.fail.is_empty() {
+    if !out.on_server && !out.fail.is_empty() {
         return "error";
     }
-    "draft"
+    // The send button already sealed it. It stays "sending" until the other phone has it.
+    "sending"
 }
 
 fn preview_cost(state: &State) -> u32 {
@@ -1471,7 +1468,7 @@ mod tests {
         let root = scratch();
         let (mut a, mut b) = pair_chats(&root, 256 * 1024);
         let sent = a.send(KIND_TEXT, b"later").unwrap();
-        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("draft"));
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("sending"));
         let now = 1_700_000_000u64;
         let id = a.state.outbox[0].id.clone();
         let digest = a.state.outbox[0].digest.clone();
@@ -1507,7 +1504,7 @@ mod tests {
         let stock = a.balance_json();
         assert!(stock["cap"].as_u64().unwrap() >= stock["left"].as_u64().unwrap());
         assert!(stock["unit"].as_u64().unwrap() >= 32);
-        assert_eq!(a.summary_json()["preview_status"].as_str(), Some("draft"));
+        assert_eq!(a.summary_json()["preview_status"].as_str(), Some("sending"));
         b.mark_read().unwrap();
         let cursor = b.saw_to_publish().unwrap();
         assert!(cursor > 0);

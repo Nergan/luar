@@ -80,10 +80,13 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _refresh({bool quiet = false}) async {
     if (widget.session.meeting) return;
     await widget.session.command({'op': 'sync', 'conv': widget.conv});
+    await _showLocal(quiet: quiet);
+    if (!mounted) return;
+    await widget.session.command({'op': 'read', 'conv': widget.conv});
+  }
+
+  Future<void> _showLocal({bool quiet = false}) async {
     final reply = await widget.session.command({'op': 'messages', 'conv': widget.conv});
-    if (reply['ok'] == true) {
-      await widget.session.command({'op': 'read', 'conv': widget.conv});
-    }
     if (!mounted || reply['ok'] != true) {
       if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.') {
         setState(() => error = '${reply['error']}');
@@ -135,17 +138,19 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _sendText() async {
     final body = _text.text;
     if (sending || body.trim().isEmpty) return;
-    sending = true;
+    setState(() => sending = true);
     try {
       final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
+      if (!mounted) return;
       if (reply['ok'] != true) {
         setState(() => error = '${reply['error']}');
         return;
       }
       _text.clear();
-      await _refresh();
+      await _showLocal();
+      unawaited(_refresh(quiet: true));
     } finally {
-      sending = false;
+      if (mounted) setState(() => sending = false);
     }
   }
 
@@ -188,12 +193,19 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (go == true) {
+      setState(() => sending = true);
       final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(bytes)});
+      if (!mounted) return;
       if (reply['ok'] != true) {
-        setState(() => error = '${reply['error']}');
+        setState(() {
+          sending = false;
+          error = '${reply['error']}';
+        });
         return;
       }
-      await _refresh();
+      await _showLocal();
+      if (mounted) setState(() => sending = false);
+      unawaited(_refresh(quiet: true));
     }
   }
 
@@ -282,7 +294,7 @@ class _ChatPageState extends State<ChatPage> {
       body: Column(
         children: [
           if (!loaded)
-            const Padding(padding: EdgeInsets.all(16), child: Center(child: WaitingDots(text: 'Opening this chat')))
+            const Padding(padding: EdgeInsets.all(16), child: Center(child: WaitingDots(text: 'Opening this chat', center: true)))
           else if (emptyPad)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -328,7 +340,7 @@ class _ChatPageState extends State<ChatPage> {
                           final message = messages[messages.length - 1 - index];
                           final id = '${message['id']}';
                           final status = '${message['status']}';
-                          final inFlight = status == 'draft' || status == 'sending' || status == 'error';
+                          final inFlight = status == 'sending' || status == 'pending' || status == 'draft' || status == 'error';
                           return _Bubble(
                             message: message,
                             media: _media,
@@ -358,7 +370,12 @@ class _ChatPageState extends State<ChatPage> {
                     IconButton(onPressed: _photo, icon: const Icon(Icons.image_outlined, color: lime)),
                     Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'Note'))),
                     const SizedBox(width: 8),
-                    IconButton(onPressed: _sendText, icon: const Icon(Icons.send, color: lime)),
+                    IconButton(
+                      onPressed: sending ? null : _sendText,
+                      icon: sending
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: lime))
+                          : const Icon(Icons.send, color: lime),
+                    ),
                   ],
                 ),
               ],
@@ -375,9 +392,8 @@ Widget _statusMark(String status, Color color) {
   switch (status) {
     case 'sending':
     case 'pending':
-      return WaitingDots(text: 'sending', style: style);
     case 'draft':
-      return Text('draft', style: style);
+      return WaitingDots(text: 'sending', style: style);
     case 'error':
       return Text('not delivered', style: style);
     case 'sent':

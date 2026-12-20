@@ -435,11 +435,12 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
   }
 }
 
-/// [text] stays put. Three dots fade in a slot that is always wide enough for all of them.
+/// [text] stays put. The dots fade underneath it, in a slot that does not change size.
 class WaitingDots extends StatefulWidget {
-  const WaitingDots({super.key, required this.text, this.style});
+  const WaitingDots({super.key, required this.text, this.style, this.center = false});
   final String text;
   final TextStyle? style;
+  final bool center;
 
   @override
   State<WaitingDots> createState() => _WaitingDotsState();
@@ -472,20 +473,20 @@ class _WaitingDotsState extends State<WaitingDots> with SingleTickerProviderStat
     final color = style.color ?? DefaultTextStyle.of(context).style.color ?? lime;
     final dot = font * 0.22;
     final gap = dot * 0.9;
-    return Row(
+    final slot = dot * 3 + gap * 2;
+    return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
+      crossAxisAlignment: widget.center ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
-        Text(widget.text, style: style),
-        SizedBox(width: dot + 2),
+        Text(widget.text, style: style, textAlign: widget.center ? TextAlign.center : TextAlign.left),
+        SizedBox(height: font * 0.28),
         SizedBox(
-          width: dot * 3 + gap * 2,
-          height: font,
+          width: slot,
+          height: dot,
           child: AnimatedBuilder(
             animation: _play,
             builder: (context, _) {
               return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   for (var i = 0; i < 3; i++)
                     Padding(
@@ -773,7 +774,7 @@ class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateM
         return Stack(
           fit: StackFit.expand,
           children: [
-            CustomPaint(painter: _DialPainter(_shown, padding, live && widget.frame), child: const SizedBox.expand()),
+            CustomPaint(painter: _DialPainter(_shown, padding, widget.frame), child: const SizedBox.expand()),
             widget.child,
             if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, onChanged: onChanged, onFraction: _drag, onRelease: _release),
             ...marks,

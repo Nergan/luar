@@ -18,20 +18,53 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
         return Ok(poll_result(chat, 0, 0, drop_it));
     }
     if !chat.registered() {
+        let mut failed: Option<String> = None;
         for (id, read, write) in chat.both_mailboxes()? {
             if let Err(err) = retry_busy(|| create_mailbox(agent, server, &id, &read, &write)) {
-                remember_upload_failure(chat, &err)?;
-                return Ok(poll_result(chat, 0, 0, false));
+                failed = Some(err);
             }
         }
-        chat.set_registered()?;
+        if let Some(err) = failed {
+            // The other phone may already have created the box. Try the note anyway.
+            remember_upload_failure(chat, &err)?;
+        } else {
+            chat.set_registered()?;
+        }
     }
     let mut sent = 0;
     let mut got = 0;
     let (out_box, out_token) = chat.outbox_token()?;
     let (in_box, in_token) = chat.inbox_token()?;
-    // A failure on receipts, presence, or the inbox must not skip the upload.
-    // One 503 used to abort the whole poll, so the note never left the phone.
+    // The note leaves, and the inbox is read, before presence and receipts.
+    // Those extra calls used to spend the whole deadline, so a note stayed on
+    // this phone and the other phone never reached the download.
+    let now = now_secs();
+    for (id, wire) in chat.due_uploads(now, false) {
+        match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+            Ok((seq, until)) => {
+                chat.mark_on_relay(&id, seq, until)?;
+                sent += 1;
+            }
+            Err(err) => chat.note_fail(&id, &err)?,
+        }
+    }
+    if let Ok(envelopes) = retry_busy(|| get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())) {
+        let mut last = chat.last_seq();
+        for item in envelopes {
+            let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
+            let bytes = base64_decode(wire)?;
+            if !bytes.is_empty() {
+                chat.accept(&bytes)?;
+                got += 1;
+                if ack_envelope(agent, server, &in_box, &in_token, seq).is_err() {
+                    break;
+                }
+            }
+            last = last.max(seq);
+        }
+        chat.set_last_seq(last)?;
+    }
     if !deadline_passed(deadline) {
         if let Ok(receipts) = list_receipts(agent, server, &out_box, &out_token) {
             chat.settle_outbox(&receipts)?;
@@ -53,19 +86,6 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
             chat.mark_peer_gone()?;
         }
     }
-    let now = now_secs();
-    for (id, wire) in chat.due_uploads(now, false) {
-        if deadline_passed(deadline) {
-            break;
-        }
-        match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
-            Ok((seq, until)) => {
-                chat.mark_on_relay(&id, seq, until)?;
-                sent += 1;
-            }
-            Err(err) => chat.note_fail(&id, &err)?,
-        }
-    }
     let mut fresh = false;
     if !deadline_passed(deadline) {
         let _ = stamp_presence(agent, server, &out_box, &out_token);
@@ -76,9 +96,6 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
     }
     if fresh && !deadline_passed(deadline) {
         for (id, wire) in chat.due_uploads(now_secs(), true) {
-            if deadline_passed(deadline) {
-                break;
-            }
             match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
                 Ok((seq, until)) => {
                     chat.mark_on_relay(&id, seq, until)?;
@@ -86,25 +103,6 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
                 }
                 Err(err) => chat.note_fail(&id, &err)?,
             }
-        }
-    }
-    if !deadline_passed(deadline) {
-        if let Ok(envelopes) = retry_busy(|| get_envelopes(agent, server, &in_box, &in_token, chat.last_seq())) {
-            let mut last = chat.last_seq();
-            for item in envelopes {
-                let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-                let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
-                let bytes = base64_decode(wire)?;
-                if !bytes.is_empty() {
-                    chat.accept(&bytes)?;
-                    got += 1;
-                    if ack_envelope(agent, server, &in_box, &in_token, seq).is_err() {
-                        break;
-                    }
-                }
-                last = last.max(seq);
-            }
-            chat.set_last_seq(last)?;
         }
     }
     chat.settle_outbox(&[])?;

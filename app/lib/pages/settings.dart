@@ -4,6 +4,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../widgets.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.session});
@@ -17,6 +18,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   String version = '';
   String health = '';
   bool checking = true;
+  bool asking = false;
 
   @override
   void initState() {
@@ -67,16 +69,24 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           ),
           const SizedBox(height: 12),
           OutlinedButton(
-            onPressed: health == 'Checking the mailbox…'
+            onPressed: asking
                 ? null
                 : () async {
-                    setState(() => health = 'Checking the mailbox…');
+                    setState(() => asking = true);
                     final up = await askMailbox(widget.session);
-                    if (mounted) setState(() => health = up ? 'The mailbox answered.' : 'The mailbox did not answer.');
+                    if (mounted) {
+                      setState(() {
+                        asking = false;
+                        health = up ? 'The mailbox answered.' : 'The mailbox did not answer.';
+                      });
+                    }
                   },
             child: const Text('Check mailbox'),
           ),
-          if (health.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),
+          if (asking)
+            const Padding(padding: EdgeInsets.only(top: 12), child: WaitingDots(text: 'Checking the mailbox'))
+          else if (health.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),
           const SizedBox(height: 24),
           const Divider(color: lime, thickness: 2),
           const SizedBox(height: 12),

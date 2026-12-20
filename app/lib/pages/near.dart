@@ -28,7 +28,6 @@ class NearPage extends StatefulWidget {
 
 class _NearPageState extends State<NearPage> {
   final link = NearLink();
-  final glide = Glide();
   final convBytes = Uint8List(16);
   late final StreamSubscription<NearEvent> _events;
   Timer? _pulse;
@@ -55,6 +54,8 @@ class _NearPageState extends State<NearPage> {
   bool committing = false;
   bool saved = false;
   bool opened = false;
+  bool _swept = false;
+  bool sweepDone = false;
   bool _declined = false;
   bool _returning = false;
   Uint8List? mine;
@@ -87,7 +88,6 @@ class _NearPageState extends State<NearPage> {
   void dispose() {
     _pulse?.cancel();
     _sizeSend?.cancel();
-    glide.stop();
     unawaited(_events.cancel());
     unawaited(link.stop());
     unawaited(widget.session.command({'op': 'cancel'}));
@@ -312,8 +312,6 @@ class _NearPageState extends State<NearPage> {
     }
     if (start) {
       repeat = null;
-      glide.shown = 0;
-      glide.target = 0;
       unawaited(_fill());
     }
   }
@@ -337,36 +335,61 @@ class _NearPageState extends State<NearPage> {
       _stop('${opened['error']}');
       return;
     }
-    for (var i = 0; i < 120 && mounted && phase == _Phase.generating; i++) {
-      final step = await widget.session.command({'op': 'meet_step'});
+    var real = 0.0;
+    final clock = Stopwatch()..start();
+    void paintSweep() {
       if (!mounted) return;
-      if (step['ok'] != true) {
-        _stop('${step['error']}');
-        return;
-      }
-      final filled = (step['filled'] as num?)?.toInt() ?? 0;
-      final total = (step['total'] as num?)?.toInt() ?? 0;
-      final done = step['done'] == true;
-      final fraction = total == 0 ? 0.0 : filled / total;
-      glide.aim(done ? fraction * 0.92 : fraction * 0.92, _paint);
-      if (done) {
-        localHash = base64Decode('${step['hash_b64']}');
-        final frame = hashFrame(localHash!);
-        repeat = frame;
-        await link.send(frame);
-        await _commit();
-        return;
-      }
+      final visual = clock.elapsedMilliseconds / 1600;
+      final capped = visual > 1 ? 1.0 : visual;
+      final shown = real >= 1 ? capped : (capped < real ? capped : real);
+      setState(() => meter = shown);
     }
+
+    final sweep = Timer.periodic(const Duration(milliseconds: 16), (_) => paintSweep());
+    try {
+      for (var i = 0; i < 120 && mounted && phase == _Phase.generating; i++) {
+        final step = await widget.session.command({'op': 'meet_step'});
+        if (!mounted) return;
+        if (step['ok'] != true) {
+          _stop('${step['error']}');
+          return;
+        }
+        final filled = (step['filled'] as num?)?.toInt() ?? 0;
+        final total = (step['total'] as num?)?.toInt() ?? 0;
+        real = total == 0 ? 0 : filled / total;
+        paintSweep();
+        if (step['done'] == true) {
+          localHash = base64Decode('${step['hash_b64']}');
+          final frame = hashFrame(localHash!);
+          repeat = frame;
+          unawaited(link.send(frame));
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+      while (mounted && phase == _Phase.generating && clock.elapsedMilliseconds < 1600) {
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+    } finally {
+      sweep.cancel();
+    }
+    if (!mounted || phase != _Phase.generating) return;
+    _swept = true;
+    setState(() => meter = 1);
+    await _commit();
   }
 
   Future<void> _commit() async {
+    if (saved) {
+      _openIfReady();
+      return;
+    }
     final local = localHash;
     final remote = remoteHash;
-    if (committing || local == null || remote == null || !_same(local, remote)) {
-      if (local != null && remote != null && !_same(local, remote)) {
-        _stop('The two phones built different Luarzinho. Start again.');
-      }
+    if (committing) return;
+    if (local == null || remote == null) return;
+    if (!_same(local, remote)) {
+      _stop('The two phones built different Luarzinho. Start again.');
       return;
     }
     committing = true;
@@ -380,16 +403,13 @@ class _NearPageState extends State<NearPage> {
     savedConv = '${savedReply['conv']}';
     savedName = '${savedReply['name'] ?? peerName}';
     saved = true;
-    glide.aim(1, _paint);
+    _openIfReady();
   }
 
-  void _paint(double value) {
-    if (!mounted) return;
-    setState(() => meter = value);
-    if (saved && value >= 0.999 && !opened) {
-      opened = true;
-      _openChat();
-    }
+  void _openIfReady() {
+    if (!_swept || !saved || opened || !mounted) return;
+    opened = true;
+    _openChat();
   }
 
   void _openChat() {
@@ -447,7 +467,7 @@ class _NearPageState extends State<NearPage> {
         progress: generating ? meter : _fraction(),
         maxBytes: agree.maxBytes,
         live: !generating && !frozen,
-        frame: !generating,
+        frame: true,
         onChanged: generating || frozen ? null : _slide,
         child: Center(
           child: Column(
@@ -456,7 +476,7 @@ class _NearPageState extends State<NearPage> {
               Text(bytesLabel(agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               const SizedBox(height: 28),
               if (generating)
-                const Text('Making the pad', style: TextStyle(color: lime))
+                const WaitingDots(text: 'Making the pad', style: TextStyle(color: lime), center: true)
               else if (agree.mark == NearMark.theyLocked) ...[
                 RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
                 const SizedBox(height: 18),
@@ -518,7 +538,7 @@ class _NearPageState extends State<NearPage> {
     return Scaffold(
       appBar: AppBar(title: Text(waiting ? 'Waiting' : 'Nearby')),
       body: waiting
-          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: WaitingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20))))
+          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: WaitingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20), center: true)))
           : phase == _Phase.radio
               ? Center(
                   child: Padding(
@@ -541,7 +561,7 @@ class _NearPageState extends State<NearPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const WaitingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20)),
+                            const WaitingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20), center: true),
                             if (hint.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),

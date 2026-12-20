@@ -6,6 +6,14 @@ import 'package:luar/near_agree.dart';
 import 'package:luar/near_wire.dart';
 
 void main() {
+  test('only another Luar nearby screen is listed', () {
+    final self = Uint8List.fromList([1, 2, 3, 4]);
+    expect(otherLuarMark(luarMark(self), self), isFalse);
+    expect(otherLuarMark(luarMark([9, 9, 9, 9]), self), isTrue);
+    expect(otherLuarMark(Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]), self), isFalse);
+    expect(otherLuarMark(null, self), isFalse);
+  });
+
   test('a slide moves both ways until someone locks', () {
     var agree = const NearAgree(size: meetingPair, maxBytes: 4 * 1024 * 1024);
     final slid = nearSlide(agree, 2 * 1024 * 1024);

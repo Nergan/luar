@@ -335,11 +335,11 @@ class _ChatPreview extends StatelessWidget {
     final body = preview.isEmpty ? 'No notes yet' : preview;
     if (status == 'sending' || status == 'pending' || status == 'draft' || status == 'error') {
       final mark = switch (status) {
-        'draft' => const Text('draft', style: TextStyle(fontSize: 14)),
         'error' => const Text('not delivered', style: TextStyle(fontSize: 14)),
         _ => const WaitingDots(text: 'sending', style: TextStyle(fontSize: 14)),
       };
       return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           mark,
           if (costLabel.isNotEmpty) ...[

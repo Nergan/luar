@@ -1,6 +1,32 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+/// Manufacturer payload: the letters "luar" and four bytes that differ per phone.
+const luarMagic = [0x6c, 0x75, 0x61, 0x72];
+
+Uint8List luarMark(List<int> session) {
+  final out = Uint8List(8);
+  for (var i = 0; i < 4; i++) {
+    out[i] = luarMagic[i];
+  }
+  for (var i = 0; i < 4 && i < session.length; i++) {
+    out[4 + i] = session[i];
+  }
+  return out;
+}
+
+/// True for another phone that is on Luar's nearby screen. This phone's own advert is false.
+bool otherLuarMark(List<int>? data, List<int> self) {
+  if (data == null || data.length < 8 || self.length < 4) return false;
+  for (var i = 0; i < 4; i++) {
+    if (data[i] != luarMagic[i]) return false;
+  }
+  for (var i = 0; i < 4; i++) {
+    if (data[4 + i] != self[i]) return true;
+  }
+  return false;
+}
+
 sealed class NearMsg {}
 
 class HelloMsg extends NearMsg {
