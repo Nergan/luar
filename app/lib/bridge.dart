@@ -43,6 +43,7 @@ class Bridge {
   final Pointer<Void> _core;
   final DynamicLibrary _lib;
   final _CommandLane _lane = _CommandLane();
+  final _CommandLane _sync = _CommandLane();
 
   static Bridge open(String root, Uint8List key) {
     final lib = _load();
@@ -62,14 +63,24 @@ class Bridge {
     }
   }
 
-  /// Commands and the moving code run off the UI isolate, one at a time.
-  Future<void> startWorker() => _lane.start(_core.address);
+  /// Notes and the moving code share one lane. The mailbox poll has its own,
+  /// so sealing a note does not wait behind a slow request.
+  Future<void> startWorker() async {
+    await _lane.start(_core.address);
+    try {
+      await _sync.start(_core.address);
+    } catch (_) {
+      await _lane.stop();
+      rethrow;
+    }
+  }
 
   void close() {
     _lib.lookupFunction<_CloseC, _CloseD>('luar_close')(_core);
   }
 
   Future<void> release() async {
+    await _sync.stop();
     await _lane.stop();
     close();
   }
@@ -80,7 +91,8 @@ class Bridge {
   }
 
   Future<Map<String, dynamic>> command(Map<String, dynamic> request) async {
-    final text = await _lane.send('command', jsonEncode(request));
+    final lane = request['op'] == 'sync' ? _sync : _lane;
+    final text = await lane.send('command', jsonEncode(request));
     if (text is! String) {
       return {'ok': false, 'error': 'Luar could not pack a reply.'};
     }

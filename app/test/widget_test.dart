@@ -66,6 +66,19 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('a balloon tail sits on the speaker side', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const size = Size(180, 72);
+    final mine = chatBalloonPath(size, mine: true);
+    final theirs = chatBalloonPath(size, mine: false);
+    expect(mine.contains(const Offset(90, 30)), isTrue);
+    expect(theirs.contains(const Offset(90, 30)), isTrue);
+    expect(mine.contains(const Offset(168, 66)), isTrue);
+    expect(theirs.contains(const Offset(10, 66)), isTrue);
+    expect(mine.contains(const Offset(10, 66)), isFalse);
+    expect(theirs.contains(const Offset(168, 66)), isFalse);
+  });
+
   testWidgets('a code paints without throwing', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(

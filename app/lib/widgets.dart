@@ -1166,3 +1166,106 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
     );
   }
 }
+
+/// Speech balloon. The tail sits on the speaker's side, inside the box.
+Path chatBalloonPath(Size size, {required bool mine}) {
+  final width = size.width;
+  final height = size.height;
+  const tail = 9.0;
+  const inset = 1.2;
+  var radius = 14.0;
+  final left = inset;
+  final top = inset;
+  final right = math.max(left + 8, width - inset);
+  final tip = math.max(top + 8, height - inset);
+  final bottom = math.max(top + 8, tip - tail);
+  final span = right - left;
+  if (radius * 2 > span) radius = span / 2;
+  final body = bottom - top;
+  if (body < radius * 2) radius = math.max(2, body / 2);
+  final path = Path();
+  if (mine) {
+    path.moveTo(left + radius, top);
+    path.lineTo(right - radius, top);
+    path.arcToPoint(Offset(right, top + radius), radius: Radius.circular(radius));
+    path.lineTo(right, bottom - 2);
+    path.lineTo(right - 4, tip);
+    path.lineTo(right - 18, bottom);
+    path.lineTo(left + radius, bottom);
+    path.arcToPoint(Offset(left, bottom - radius), radius: Radius.circular(radius), clockwise: false);
+    path.lineTo(left, top + radius);
+    path.arcToPoint(Offset(left + radius, top), radius: Radius.circular(radius));
+  } else {
+    path.moveTo(right - radius, top);
+    path.lineTo(left + radius, top);
+    path.arcToPoint(Offset(left, top + radius), radius: Radius.circular(radius), clockwise: false);
+    path.lineTo(left, bottom - 2);
+    path.lineTo(left + 4, tip);
+    path.lineTo(left + 18, bottom);
+    path.lineTo(right - radius, bottom);
+    path.arcToPoint(Offset(right, bottom - radius), radius: Radius.circular(radius));
+    path.lineTo(right, top + radius);
+    path.arcToPoint(Offset(right - radius, top), radius: Radius.circular(radius), clockwise: false);
+  }
+  path.close();
+  return path;
+}
+
+class ChatBalloon extends StatelessWidget {
+  const ChatBalloon({super.key, required this.mine, required this.picked, required this.child});
+  final bool mine;
+  final bool picked;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final fill = mine ? lime : ink;
+    final border = mine && picked ? ink : lime;
+    return CustomPaint(
+      painter: _BalloonPainter(fill: fill, border: border, mine: mine),
+      child: ClipPath(
+        clipper: _BalloonClipper(mine: mine),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _BalloonPainter extends CustomPainter {
+  const _BalloonPainter({required this.fill, required this.border, required this.mine});
+  final Color fill;
+  final Color border;
+  final bool mine;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = chatBalloonPath(size, mine: mine);
+    canvas.drawPath(path, Paint()..color = fill..isAntiAlias = true);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = border
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BalloonPainter old) => old.fill != fill || old.border != border || old.mine != mine;
+}
+
+class _BalloonClipper extends CustomClipper<Path> {
+  const _BalloonClipper({required this.mine});
+  final bool mine;
+
+  @override
+  Path getClip(Size size) => chatBalloonPath(size, mine: mine);
+
+  @override
+  bool shouldReclip(covariant _BalloonClipper old) => old.mine != mine;
+}

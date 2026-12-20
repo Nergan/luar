@@ -87,7 +87,7 @@ String notesLabel(int count) => count == 1 ? "1 note" : "$count notes";
 
 String stockLabel(Map<String, dynamic> balance) {
   final notes = (balance["notes"] as num?)?.toInt() ?? noteUnits((balance["left"] as num?)?.toInt() ?? 0, unitOf(balance));
-  return "${notesLabel(notes < 0 ? 0 : notes)} left";
+  return "${notesLabel(notes < 0 ? 0 : notes)} to send";
 }
 
 /// How full the bar is. One means this side still has every byte it was given.

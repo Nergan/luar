@@ -1595,4 +1595,22 @@ mod tests {
         assert_eq!(a.balance_json()["closing"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn reading_erases_the_sender_bytes_and_keeps_the_reader_stock() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let sender_before = a.balance_json()["left"].as_u64().unwrap();
+        let reader_before = b.balance_json()["left"].as_u64().unwrap();
+        let sent = a.send(KIND_TEXT, b"hello").unwrap();
+        assert_eq!(sender_before - a.balance_json()["left"].as_u64().unwrap(), u64::from(sent.cost));
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        assert_eq!(b.balance_json()["left"].as_u64().unwrap(), reader_before);
+        let width = b.bs() as usize;
+        for range in &sent.ranges {
+            let offset = range.block as usize * width + range.start as usize;
+            assert!(b.pad[offset..offset + range.len as usize].iter().all(|byte| *byte == 0));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -124,6 +124,9 @@ impl Core {
             let ok = net::health(&agent, &server).unwrap_or(false);
             return json!({"ok": true, "up": ok});
         }
+        if op == "sync" {
+            return sync_op(&self.inner, request);
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
         if op == "start_receive" || op == "cancel" {
             self.scan.reset();
@@ -385,21 +388,6 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             let sent = chat.gift_block()?;
             Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
         }
-        "sync" => {
-            let conv = request.get("conv").and_then(|v| v.as_str()).unwrap_or("");
-            if conv.is_empty() {
-                sync_all(inner)
-            } else {
-                let mut chat = open_chat(inner, conv)?;
-                let value = net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12))?;
-                let drop_it = value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false);
-                if drop_it {
-                    drop(chat);
-                    delete_chat(inner, conv)?;
-                }
-                Ok(value)
-            }
-        }
         "health" => {
             let ok = net::health(&inner.agent, &inner.server).unwrap_or(false);
             Ok(json!({"ok": true, "up": ok}))
@@ -555,33 +543,74 @@ fn open_chat(inner: &Inner, conv: &str) -> Result<Chat, String> {
     Chat::open(&inner.root.join("chats").join(conv), &inner.key)
 }
 
-fn sync_all(inner: &Inner) -> Result<Value, String> {
-    let mut sent = 0;
-    let mut got = 0;
+struct ChatGate<'a> {
+    lock: &'a Mutex<Inner>,
+    conv: &'a str,
+}
+
+impl net::OpenChat for ChatGate<'_> {
+    fn with_chat<R>(&mut self, f: impl FnOnce(&mut Chat) -> Result<R, String>) -> Result<R, String> {
+        let guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut chat = open_chat(&guard, self.conv)?;
+        f(&mut chat)
+    }
+}
+
+fn agent_of(lock: &Mutex<Inner>) -> (ureq::Agent, String) {
+    let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+    (guard.agent.clone(), guard.server.clone())
+}
+
+fn sync_op(lock: &Mutex<Inner>, request: &Value) -> Value {
+    let conv = request.get("conv").and_then(|v| v.as_str()).unwrap_or("");
+    let result = if conv.is_empty() {
+        sync_all_live(lock)
+    } else {
+        // Five seconds covers the upload and the download. Receipts and
+        // presence continue on the next poll. A longer poll used to queue
+        // the next note behind a stack of timed-out replies.
+        sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(5))
+    };
+    match result {
+        Ok(value) => value,
+        Err(err) => json!({"ok": false, "error": err}),
+    }
+}
+
+fn sync_one(lock: &Mutex<Inner>, conv: &str, deadline: std::time::Instant) -> Result<Value, String> {
+    let (agent, server) = agent_of(lock);
+    let mut gate = ChatGate { lock, conv };
+    let value = net::sync_releasing(&mut gate, &agent, &server, deadline)?;
+    if value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        delete_chat(&guard, conv)?;
+    }
+    Ok(value)
+}
+
+fn sync_all_live(lock: &Mutex<Inner>) -> Result<Value, String> {
+    let mut sent = 0u64;
+    let mut got = 0u64;
     let mut errors = Vec::new();
     // One budget for the whole pass, so a background check cannot hold the
-    // file lock for a minute per chat. The next poll continues the rest.
+    // files for a minute per chat. The next poll continues the rest.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    for row in list_chats(inner)? {
+    let convs = {
+        let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        list_chats(&guard)?
+    };
+    for row in convs {
         if std::time::Instant::now() >= deadline {
             break;
         }
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
-        let mut chat = open_chat(inner, conv)?;
-        let drop_it = match net::sync_chat(&mut chat, &inner.agent, &inner.server, deadline) {
+        let conv = conv.to_string();
+        match sync_one(lock, &conv, deadline) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);
-                value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false)
             }
-            Err(err) => {
-                errors.push(err);
-                false
-            }
-        };
-        if drop_it {
-            drop(chat);
-            delete_chat(inner, conv)?;
+            Err(err) => errors.push(err),
         }
     }
     Ok(json!({"ok": errors.is_empty(), "sent": sent, "got": got, "error": errors.first().cloned().unwrap_or_default()}))

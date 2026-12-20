@@ -8,7 +8,7 @@ void main() {
     expect(noteUnits(161, 160), 2);
     expect(notesLabel(1), '1 note');
     expect(notesLabel(3), '3 notes');
-    expect(stockLabel({'notes': 4}), '4 notes left');
+    expect(stockLabel({'notes': 4}), '4 notes to send');
     expect(stockFill({'left': 50, 'cap': 200}), 0.25);
     expect(stockFill({'left': 0, 'cap': 200}), 0);
   });

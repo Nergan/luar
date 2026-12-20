@@ -36,6 +36,8 @@ class _ChatPageState extends State<ChatPage> {
   bool loaded = false;
   bool sending = false;
   bool picking = false;
+  bool compressing = false;
+  Uint8List? attachment;
   bool _dropOnLeave = false;
   final selected = <String>{};
 
@@ -43,9 +45,9 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     title = widget.name;
-    _text.addListener(_preview);
+    _text.addListener(_onCompose);
     _refresh();
-    _poll = Timer.periodic(const Duration(seconds: 4), (_) => _refresh(quiet: true));
+    _poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh(quiet: true));
   }
 
   @override
@@ -60,26 +62,58 @@ class _ChatPageState extends State<ChatPage> {
 
   int _previewGen = 0;
 
-  void _preview() {
-    final body = _text.text;
+  void _onCompose() {
     final generation = ++_previewGen;
-    if (body.isEmpty) {
+    final body = _text.text;
+    final image = attachment;
+    if (body.isEmpty && image == null) {
       setState(() => cost = null);
       return;
     }
-    unawaited(widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'text', 'len': utf8.encode(body).length}).then((reply) {
-      if (!mounted || generation != _previewGen) return;
-      setState(() {
-        cost = (reply['cost'] as num?)?.toInt();
-        rename = reply['rename'] == true;
-        error = reply['ok'] == true ? '' : '${reply['error'] ?? ''}';
-      });
-    }));
+    unawaited(_quote(generation, body, image));
   }
 
-  Future<void> _refresh({bool quiet = false}) async {
+  Future<void> _quote(int generation, String body, Uint8List? image) async {
+    var total = 0;
+    var willRename = false;
+    if (image != null) {
+      final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'image', 'len': image.length});
+      if (!mounted || generation != _previewGen) return;
+      if (reply['ok'] != true) {
+        setState(() {
+          error = '${reply['error'] ?? ''}';
+          cost = null;
+        });
+        return;
+      }
+      total += (reply['cost'] as num?)?.toInt() ?? 0;
+      willRename = reply['rename'] == true;
+    }
+    if (body.isNotEmpty) {
+      final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'text', 'len': utf8.encode(body).length});
+      if (!mounted || generation != _previewGen) return;
+      if (reply['ok'] != true) {
+        setState(() {
+          error = '${reply['error'] ?? ''}';
+          cost = null;
+        });
+        return;
+      }
+      total += (reply['cost'] as num?)?.toInt() ?? 0;
+      willRename = willRename || reply['rename'] == true;
+    }
+    if (!mounted || generation != _previewGen) return;
+    setState(() {
+      cost = total;
+      rename = willRename;
+      error = '';
+    });
+  }
+
+  Future<void> _refresh({bool quiet = false, bool again = false}) async {
     if (widget.session.meeting) return;
     await widget.session.command({'op': 'sync', 'conv': widget.conv});
+    if (again) await widget.session.command({'op': 'sync', 'conv': widget.conv});
     await _showLocal(quiet: quiet);
     if (!mounted) return;
     await widget.session.command({'op': 'read', 'conv': widget.conv});
@@ -137,75 +171,85 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _sendText() async {
     final body = _text.text;
-    if (sending || body.trim().isEmpty) return;
+    final image = attachment;
+    if (sending || compressing || (body.trim().isEmpty && image == null)) return;
+    if (image != null) {
+      if (cost == null) {
+        await _quote(_previewGen, body, image);
+        if (!mounted || cost == null) return;
+      }
+      final weight = notesLabel(noteUnits(cost ?? 0, unitOf(balance)));
+      final withText = body.trim().isNotEmpty;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(withText ? 'Send this photo and note?' : 'Send this photo?'),
+          content: Text(
+            rename
+                ? '${withText ? 'The photo and the note' : 'It'} will spend $weight, including your new name. The last block stays reserved for text.'
+                : '${withText ? 'The photo and the note' : 'It'} will spend $weight. The last block stays reserved for text.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
+          ],
+        ),
+      );
+      if (go != true || !mounted) return;
+    }
     setState(() => sending = true);
     try {
-      final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
-      if (!mounted) return;
-      if (reply['ok'] != true) {
-        setState(() => error = '${reply['error']}');
-        return;
+      if (image != null) {
+        final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(image)});
+        if (!mounted) return;
+        if (reply['ok'] != true) {
+          setState(() => error = '${reply['error']}');
+          return;
+        }
+        setState(() => attachment = null);
       }
-      _text.clear();
+      if (body.trim().isNotEmpty) {
+        final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
+        if (!mounted) return;
+        if (reply['ok'] != true) {
+          setState(() => error = '${reply['error']}');
+          return;
+        }
+        _text.clear();
+      }
       await _showLocal();
-      unawaited(_refresh(quiet: true));
+      unawaited(_refresh(quiet: true, again: true));
     } finally {
       if (mounted) setState(() => sending = false);
     }
   }
 
-  Future<void> _photo() async {
+  Future<void> _attach() async {
+    if (sending || compressing) return;
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
     if (picked == null) return;
-    final original = await picked.readAsBytes();
-    var bytes = original;
-    for (final quality in [70, 50, 35, 20]) {
-      if (bytes.length <= 90000) break;
-      final compressed = await FlutterImageCompress.compressWithList(bytes, quality: quality, minWidth: 1280, minHeight: 1280);
-      if (compressed.isEmpty) break;
-      bytes = Uint8List.fromList(compressed);
-    }
-    if (bytes.length > 1500 * 1024) {
-      setState(() => error = 'That photo is still larger than 1.5 MB after compression.');
-      return;
-    }
-    final preview = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'image', 'len': bytes.length});
-    if (preview['ok'] != true) {
-      setState(() => error = '${preview['error']}');
-      return;
-    }
-    if (!mounted) return;
-    final costBytes = (preview['cost'] as num).toInt();
-    final weight = notesLabel(noteUnits(costBytes, unitOf(balance)));
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Send this photo?'),
-        content: Text(
-          preview['rename'] == true
-              ? 'It will spend $weight, including your new name. The last block stays reserved for text.'
-              : 'It will spend $weight. The last block stays reserved for text.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
-        ],
-      ),
-    );
-    if (go == true) {
-      setState(() => sending = true);
-      final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(bytes)});
+    setState(() => compressing = true);
+    try {
+      final original = await picked.readAsBytes();
+      var bytes = original;
+      for (final quality in [70, 50, 35, 20]) {
+        if (bytes.length <= 90000) break;
+        final compressed = await FlutterImageCompress.compressWithList(bytes, quality: quality, minWidth: 1280, minHeight: 1280);
+        if (compressed.isEmpty) break;
+        bytes = Uint8List.fromList(compressed);
+      }
       if (!mounted) return;
-      if (reply['ok'] != true) {
-        setState(() {
-          sending = false;
-          error = '${reply['error']}';
-        });
+      if (bytes.length > 1500 * 1024) {
+        setState(() => error = 'That photo is still larger than 1.5 MB after compression.');
         return;
       }
-      await _showLocal();
-      if (mounted) setState(() => sending = false);
-      unawaited(_refresh(quiet: true));
+      setState(() {
+        attachment = bytes;
+        error = '';
+      });
+      _onCompose();
+    } finally {
+      if (mounted) setState(() => compressing = false);
     }
   }
 
@@ -334,7 +378,7 @@ class _ChatPageState extends State<ChatPage> {
                     ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No notes in this chat yet.', textAlign: TextAlign.center)))
                     : ListView.builder(
                         reverse: true,
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         itemCount: messages.length,
                         itemBuilder: (context, index) {
                           final message = messages[messages.length - 1 - index];
@@ -362,16 +406,42 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (cost != null)
-                  Text(rename ? 'This note spends ${notesLabel(noteUnits(cost!, unit))} and tells them your new name.' : 'This note spends ${notesLabel(noteUnits(cost!, unit))}.'),
+                if (cost != null) Text(_costLine(unit)),
+                if (attachment != null) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: luarRadius,
+                        child: Image.memory(attachment!, width: 72, height: 72, fit: BoxFit.cover),
+                      ),
+                      IconButton(
+                        onPressed: sending
+                            ? null
+                            : () {
+                                setState(() => attachment = null);
+                                _onCompose();
+                              },
+                        tooltip: 'Remove photo',
+                        icon: const Icon(Icons.close, color: lime),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    IconButton(onPressed: _photo, icon: const Icon(Icons.image_outlined, color: lime)),
+                    IconButton(
+                      onPressed: sending || compressing ? null : _attach,
+                      tooltip: 'Attach a photo',
+                      icon: compressing
+                          ? const LuarMotion(size: 18)
+                          : const Icon(Icons.image_outlined, color: lime),
+                    ),
                     Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'Note'))),
                     const SizedBox(width: 8),
                     IconButton(
-                      onPressed: sending ? null : _sendText,
+                      onPressed: sending || compressing ? null : _sendText,
                       icon: sending
                           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: lime))
                           : const Icon(Icons.send, color: lime),
@@ -384,6 +454,19 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
+  }
+
+  String _costLine(int unit) {
+    final weight = notesLabel(noteUnits(cost!, unit));
+    final photo = attachment != null;
+    final words = _text.text.trim().isNotEmpty;
+    if (photo && words) {
+      return rename ? 'The photo and the note spend $weight, including your new name.' : 'The photo and the note spend $weight.';
+    }
+    if (photo) {
+      return rename ? 'This photo spends $weight, including your new name.' : 'This photo spends $weight.';
+    }
+    return rename ? 'This note spends $weight and tells them your new name.' : 'This note spends $weight.';
   }
 }
 
@@ -426,62 +509,79 @@ class _Bubble extends StatelessWidget {
     if (kind == 'service') {
       if (text == 'need-gift' || text.startsWith('nick:') || text.startsWith('drop:')) return const SizedBox.shrink();
       final line = text.startsWith('gift:') ? 'A block of Luarzinho changed hands.' : text;
-      return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Center(child: Text(line, textAlign: TextAlign.center)));
+      return Padding(padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12), child: Center(child: Text(line, textAlign: TextAlign.center)));
     }
-    final background = picked || mine ? lime : ink;
-    final foreground = picked || mine ? ink : lime;
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+    final foreground = mine ? ink : lime;
+    return Semantics(
+      selected: picked,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onPress,
         onLongPress: onHold,
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.all(10),
-          constraints: const BoxConstraints(maxWidth: 280),
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(color: background, border: Border.all(color: lime, width: picked ? 4 : 2), borderRadius: luarRadius),
-          child: DefaultTextStyle(
-            style: TextStyle(color: foreground, fontSize: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (kind == 'sticker') StickerMark(id: text, onInk: mine || picked),
-                if (kind == 'image') FutureBuilder<File?>(
-                  future: media('${message['media']}'),
-                  builder: (context, snapshot) {
-                    final file = snapshot.data;
-                    if (file == null) return const Text('Photo');
-                    return Image.file(file, gaplessPlayback: true);
-                  },
-                ),
-                if (kind != 'sticker' && kind != 'image') Text(text),
-                const SizedBox(height: 4),
-                if (mine)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _statusMark(status, foreground),
-                      if (onCancel != null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0) ...[
-                        const SizedBox(width: 8),
-                        Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
-                      ],
-                      if (onCancel != null) ...[
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: onCancel,
-                          child: Text('Cancel', style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
+        child: Stack(
+          children: [
+            if (picked)
+              Positioned(
+                left: mine ? 0 : null,
+                right: mine ? null : 0,
+                top: 0,
+                bottom: 0,
+                width: 4,
+                child: const ColoredBox(color: lime),
+              ),
+            Align(
+              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(16, 3, 16, 3),
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: ChatBalloon(
+                  mine: mine,
+                  picked: picked,
+                  child: DefaultTextStyle(
+                    style: TextStyle(color: foreground, fontSize: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (kind == 'sticker') StickerMark(id: text, onInk: mine),
+                        if (kind == 'image') FutureBuilder<File?>(
+                          future: media('${message['media']}'),
+                          builder: (context, snapshot) {
+                            final file = snapshot.data;
+                            if (file == null) return const Text('Photo');
+                            return Image.file(file, gaplessPlayback: true);
+                          },
                         ),
+                        if (kind != 'sticker' && kind != 'image') Text(text),
+                        const SizedBox(height: 4),
+                        if (mine)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _statusMark(status, foreground),
+                              if (onCancel != null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0) ...[
+                                const SizedBox(width: 8),
+                                Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
+                              ],
+                              if (onCancel != null) ...[
+                                const SizedBox(width: 8),
+                                GestureDetector(
+                                  onTap: onCancel,
+                                  child: Text('Cancel', style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
+                                ),
+                              ],
+                            ],
+                          )
+                        else if (noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
+                          Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
+                        if (mine && onCancel == null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
+                          Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
                       ],
-                    ],
-                  )
-                else if (noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
-                  Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
-                if (mine && onCancel == null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
-                  Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
-              ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
