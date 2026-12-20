@@ -43,13 +43,26 @@ void main() {
     expect(dead.border!.top.color, lime);
   });
 
-  testWidgets('the nearby line keeps its place while the dots move', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: WaitingDots(text: 'Looking for another Luar nearby')))));
-    expect(find.text('Looking for another Luar nearby'), findsOneWidget);
-    expect(find.textContaining('nearby.'), findsNothing);
-    final first = tester.getTopLeft(find.text('Looking for another Luar nearby'));
+  testWidgets('a wait mark keeps its size while it moves', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            LuarMotion(kind: LuarMotionKind.seek, size: 96, label: 'Looking for another Luar nearby'),
+            Text('Ada'),
+          ],
+        ),
+      ),
+    ));
+    expect(find.text('Looking for another Luar nearby'), findsNothing);
+    expect(find.byType(LuarMotion), findsOneWidget);
+    final mark = tester.getSize(find.byType(LuarMotion));
+    final caption = tester.getTopLeft(find.text('Ada'));
+    expect(mark, const Size(96, 96));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(tester.getTopLeft(find.text('Looking for another Luar nearby')), first);
+    expect(tester.getSize(find.byType(LuarMotion)), mark);
+    expect(tester.getTopLeft(find.text('Ada')), caption);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

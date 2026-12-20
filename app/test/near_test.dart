@@ -8,10 +8,18 @@ import 'package:luar/near_wire.dart';
 void main() {
   test('only another Luar nearby screen is listed', () {
     final self = Uint8List.fromList([1, 2, 3, 4]);
+    final other = luarMark([9, 9, 9, 9]);
     expect(otherLuarMark(luarMark(self), self), isFalse);
-    expect(otherLuarMark(luarMark([9, 9, 9, 9]), self), isTrue);
+    expect(otherLuarMark(other, self), isTrue);
     expect(otherLuarMark(Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]), self), isFalse);
     expect(otherLuarMark(null, self), isFalse);
+    expect(listedLuar(service: true, mark: other, self: self), isTrue);
+    expect(listedLuar(service: false, mark: other, self: self), isTrue);
+    expect(listedLuar(service: true, mark: null, self: self), isTrue);
+    expect(listedLuar(service: false, mark: null, self: self), isFalse);
+    expect(listedLuar(service: true, mark: luarMark(self), self: self), isFalse);
+    expect(listedLuar(service: true, mark: Uint8List.fromList([1, 2, 3, 4, 5, 6]), self: self), isTrue);
+    expect(listedLuar(service: false, mark: Uint8List.fromList([1, 2, 3, 4, 5, 6]), self: self), isFalse);
   });
 
   test('a slide moves both ways until someone locks', () {

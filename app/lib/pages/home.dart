@@ -336,7 +336,7 @@ class _ChatPreview extends StatelessWidget {
     if (status == 'sending' || status == 'pending' || status == 'draft' || status == 'error') {
       final mark = switch (status) {
         'error' => const Text('not delivered', style: TextStyle(fontSize: 14)),
-        _ => const WaitingDots(text: 'sending', style: TextStyle(fontSize: 14)),
+        _ => const LuarMotion(size: 16),
       };
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,

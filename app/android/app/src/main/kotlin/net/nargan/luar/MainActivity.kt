@@ -1,9 +1,14 @@
 package net.nargan.luar
 
 import android.app.ActivityManager
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -83,6 +88,11 @@ class MainActivity : FlutterActivity() {
                     finishAndRemoveTask()
                     return@setMethodCallHandler
                 }
+                if (call.method == "restart") {
+                    result.success(null)
+                    restartAfterStuckLock()
+                    return@setMethodCallHandler
+                }
                 if (call.method != "install") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -107,6 +117,33 @@ class MainActivity : FlutterActivity() {
                     result.error("install", "Android did not open the package installer.", error.message)
                 }
             }
+    }
+
+    // The lock file dies with this process. A new process opens the same chats.
+    private fun restartAfterStuckLock() {
+        try {
+            stopService(Intent().setClassName(this, "com.pravera.flutter_foreground_task.service.ForegroundService"))
+        } catch (_: Throwable) {
+        }
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val pending = PendingIntent.getActivity(
+            applicationContext,
+            7101,
+            launch,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val alarm = applicationContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val at = System.currentTimeMillis() + 400
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarm.canScheduleExactAlarms()) {
+            alarm.set(AlarmManager.RTC_WAKEUP, at, pending)
+        } else {
+            alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+        }
+        Handler(Looper.getMainLooper()).post {
+            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.system.exitProcess(0)
+        }
     }
 
     companion object {

@@ -84,7 +84,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             child: const Text('Check mailbox'),
           ),
           if (asking)
-            const Padding(padding: EdgeInsets.only(top: 12), child: WaitingDots(text: 'Checking the mailbox'))
+            const Padding(padding: EdgeInsets.only(top: 12), child: Center(child: LuarMotion(size: 32, label: 'Checking the mailbox')))
           else if (health.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),
           const SizedBox(height: 24),

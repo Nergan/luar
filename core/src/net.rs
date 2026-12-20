@@ -40,6 +40,9 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
     // this phone and the other phone never reached the download.
     let now = now_secs();
     for (id, wire) in chat.due_uploads(now, false) {
+        if deadline_passed(deadline) {
+            break;
+        }
         match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
             Ok((seq, until)) => {
                 chat.mark_on_relay(&id, seq, until)?;
@@ -96,6 +99,9 @@ pub fn sync_chat(chat: &mut Chat, agent: &ureq::Agent, server: &str, deadline: I
     }
     if fresh && !deadline_passed(deadline) {
         for (id, wire) in chat.due_uploads(now_secs(), true) {
+            if deadline_passed(deadline) {
+                break;
+            }
             match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
                 Ok((seq, until)) => {
                     chat.mark_on_relay(&id, seq, until)?;

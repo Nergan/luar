@@ -402,8 +402,9 @@ class NearLink {
 
   void _keep(DiscoveredEventArgs event) {
     final mark = _markOf(event.advertisement);
-    if (!otherLuarMark(mark, _mark)) return;
-    final id = _hex(mark!);
+    final service = event.advertisement.serviceUUIDs.contains(luarService);
+    if (!listedLuar(service: service, mark: mark, self: _mark)) return;
+    final id = mark != null && mark.length >= 6 ? _hex(mark) : event.peripheral.uuid.toString();
     final name = event.advertisement.name?.trim();
     _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
     _dropStale();
@@ -440,13 +441,18 @@ class NearLink {
       includedServices: const [],
       characteristics: [_local!],
     ));
-    // The list keeps a phone only when this mark is in the advert. The GATT
-    // service is still there after a tap. Other Bluetooth devices are left out.
+    // The service UUID and a six-byte mark share one advertising packet. A scan
+    // filter hides that packet on some phones, so the list checks the record
+    // itself. Wi-Fi and mobile data are not part of the search.
     final mark = ManufacturerSpecificData(id: _markId, data: luarMark(_mark));
     try {
-      await _peripheral.startAdvertising(Advertisement(name: name, manufacturerSpecificData: [mark]));
+      await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));
     } catch (_) {
-      await _peripheral.startAdvertising(Advertisement(manufacturerSpecificData: [mark]));
+      try {
+        await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService]));
+      } catch (_) {
+        await _peripheral.startAdvertising(Advertisement(serviceUUIDs: [luarService]));
+      }
     }
   }
 
@@ -490,7 +496,7 @@ class NearLink {
   Uint8List? _markOf(Advertisement advertisement) {
     try {
       for (final item in advertisement.manufacturerSpecificData) {
-        if (item.id == _markId && item.data.length >= 8) return Uint8List.sublistView(item.data, 0, 8);
+        if (item.id == _markId && item.data.length >= 6) return Uint8List.sublistView(item.data, 0, 6);
       }
     } catch (_) {}
     return null;

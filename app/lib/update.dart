@@ -103,3 +103,30 @@ Future<int> deviceFreeBytes() async {
     return 0;
   }
 }
+
+/// A previous process restart is recent enough that another one would loop.
+Future<bool> lockResetRecently(String root) async {
+  try {
+    final file = File('$root/lock_reset');
+    if (!await file.exists()) return false;
+    final stamp = int.tryParse((await file.readAsString()).trim()) ?? 0;
+    final age = DateTime.now().millisecondsSinceEpoch - stamp;
+    return age >= 0 && age < 90000;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> markLockReset(String root) async {
+  try {
+    await File('$root/lock_reset').writeAsString('${DateTime.now().millisecondsSinceEpoch}');
+  } catch (_) {}
+}
+
+/// Drop a file lock left behind by a stuck check. Chats stay on disk.
+Future<void> restartToDropLock() async {
+  if (!Platform.isAndroid) return;
+  try {
+    await _install.invokeMethod<void>('restart');
+  } catch (_) {}
+}

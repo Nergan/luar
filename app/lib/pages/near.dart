@@ -475,8 +475,7 @@ class _NearPageState extends State<NearPage> {
             children: [
               Text(bytesLabel(agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               const SizedBox(height: 28),
-              if (generating)
-                const WaitingDots(text: 'Making the pad', style: TextStyle(color: lime), center: true)
+              if (generating) const LuarMotion(size: 36, label: 'Making the pad')
               else if (agree.mark == NearMark.theyLocked) ...[
                 RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
                 const SizedBox(height: 18),
@@ -538,7 +537,7 @@ class _NearPageState extends State<NearPage> {
     return Scaffold(
       appBar: AppBar(title: Text(waiting ? 'Waiting' : 'Nearby')),
       body: waiting
-          ? Center(child: Padding(padding: const EdgeInsets.all(28), child: WaitingDots(text: 'Waiting for $peerName to answer', style: const TextStyle(fontSize: 20), center: true)))
+          ? const Center(child: LuarMotion(kind: LuarMotionKind.answer, size: 140, label: 'Waiting for an answer'))
           : phase == _Phase.radio
               ? Center(
                   child: Padding(
@@ -561,7 +560,7 @@ class _NearPageState extends State<NearPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const WaitingDots(text: 'Looking for another Luar nearby', style: TextStyle(fontSize: 20), center: true),
+                            const LuarMotion(kind: LuarMotionKind.seek, size: 140, label: 'Looking for another Luar nearby'),
                             if (hint.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),

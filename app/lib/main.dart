@@ -8,8 +8,15 @@ import 'pages/home.dart';
 import 'service.dart';
 import 'session.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 double _inset(double padding, double viewPadding) => padding > viewPadding ? padding : viewPadding;
+
+Future<void> _stopMailbox() async {
+  try {
+    await stopMailboxService().timeout(const Duration(seconds: 2));
+  } catch (_) {}
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,7 +57,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
     if (_opening) return;
     _opening = true;
     try {
-      await stopMailboxService();
+      await _stopMailbox();
       await session.boot();
       if (!session.ready) return;
       await Permission.notification.request();
@@ -66,7 +73,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
     _opening = true;
     try {
       if (session.bridge == null && session.root.isNotEmpty) {
-        await stopMailboxService();
+        await _stopMailbox();
       }
       await session.foreground();
       if (session.bridge == null) return;
@@ -127,7 +134,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
             return Scaffold(body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(session.bootError))));
           }
           if (!session.ready) {
-            return const Scaffold(body: Center(child: Text('Opening Luar')));
+            return const Scaffold(body: Center(child: LuarMotion(size: 96, label: 'Opening Luar')));
           }
           return HomePage(session: session);
         },

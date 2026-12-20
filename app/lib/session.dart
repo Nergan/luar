@@ -30,34 +30,9 @@ class Session extends ChangeNotifier {
       try {
         await _storage.delete(key: 'pin_hash').timeout(const Duration(seconds: 8));
       } catch (_) {}
-      var last = '';
-      for (var attempt = 0; attempt < 60; attempt++) {
-        Bridge? opened;
-        try {
-          opened = Bridge.open(root, key);
-          await opened.startWorker();
-          bridge = opened;
-          ready = true;
-          bootError = '';
-          notifyListeners();
-          return;
-        } catch (error) {
-          last = '$error';
-          opened?.close();
-          if (last.contains('already running') && await anotherLuarWindow()) {
-            bootError = 'Luar is already open.';
-            notifyListeners();
-            await closeThisWindow();
-            return;
-          }
-          if (attempt == 8 && bootError.isEmpty) {
-            bootError = openFailure(last);
-            notifyListeners();
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 400));
-        }
-      }
-      bootError = openFailure(last);
+      final last = await _takeLock();
+      if (last.isEmpty || last == 'window') return;
+      await _stuck(last);
     } on TimeoutException {
       bootError = 'Luar could not open its private files.';
     } catch (_) {
@@ -109,22 +84,48 @@ class Session extends ChangeNotifier {
 
   Future<void> foreground() async {
     if (bridge != null || root.isEmpty) return;
+    final last = await _takeLock();
+    if (last.isEmpty || last == 'window') return;
+    await _stuck(last);
+  }
+
+  /// Empty when the files are open. `window` when another Luar window has them.
+  Future<String> _takeLock() async {
     var last = '';
-    for (var attempt = 0; attempt < 40; attempt++) {
+    var attempt = 0;
+    while (attempt < 40) {
+      attempt += 1;
       Bridge? opened;
       try {
         opened = Bridge.open(root, key);
         await opened.startWorker();
         bridge = opened;
+        ready = true;
         bootError = '';
         notifyListeners();
-        return;
+        return '';
       } catch (error) {
         last = '$error';
         opened?.close();
+        if (last.contains('already running') && await anotherLuarWindow()) {
+          bootError = 'Luar is already open.';
+          notifyListeners();
+          await closeThisWindow();
+          return 'window';
+        }
         await Future<void>.delayed(const Duration(milliseconds: 400));
       }
     }
+    return last;
+  }
+
+  Future<void> _stuck(String last) async {
+    if (last.contains('already running') && !await lockResetRecently(root)) {
+      await markLockReset(root);
+      await restartToDropLock();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+    }
+    if (bridge != null) return;
     bootError = openFailure(last);
     notifyListeners();
   }

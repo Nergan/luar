@@ -293,9 +293,7 @@ class _ChatPageState extends State<ChatPage> {
       ),
       body: Column(
         children: [
-          if (!loaded)
-            const Padding(padding: EdgeInsets.all(16), child: Center(child: WaitingDots(text: 'Opening this chat', center: true)))
-          else if (emptyPad)
+          if (loaded && emptyPad)
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text('This chat has no Luarzinho yet. Meet again and add some.'),
@@ -323,7 +321,9 @@ class _ChatPageState extends State<ChatPage> {
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
           Expanded(
-            child: gone
+            child: !loaded
+                ? const Center(child: LuarMotion(size: 88, label: 'Opening this chat'))
+                : gone
                 ? const Center(
                     child: Padding(
                       padding: EdgeInsets.all(24),
@@ -393,7 +393,7 @@ Widget _statusMark(String status, Color color) {
     case 'sending':
     case 'pending':
     case 'draft':
-      return WaitingDots(text: 'sending', style: style);
+      return LuarMotion(size: 12, color: color);
     case 'error':
       return Text('not delivered', style: style);
     case 'sent':

@@ -559,10 +559,16 @@ fn sync_all(inner: &Inner) -> Result<Value, String> {
     let mut sent = 0;
     let mut got = 0;
     let mut errors = Vec::new();
+    // One budget for the whole pass, so a background check cannot hold the
+    // file lock for a minute per chat. The next poll continues the rest.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     for row in list_chats(inner)? {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
         let mut chat = open_chat(inner, conv)?;
-        let drop_it = match net::sync_chat(&mut chat, &inner.agent, &inner.server, std::time::Instant::now() + std::time::Duration::from_secs(12)) {
+        let drop_it = match net::sync_chat(&mut chat, &inner.agent, &inner.server, deadline) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);

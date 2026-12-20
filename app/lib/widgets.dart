@@ -435,24 +435,33 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
   }
 }
 
-/// [text] stays put. The dots fade underneath it, in a slot that does not change size.
-class WaitingDots extends StatefulWidget {
-  const WaitingDots({super.key, required this.text, this.style, this.center = false});
-  final String text;
-  final TextStyle? style;
-  final bool center;
+enum LuarMotionKind { seek, answer, turn }
+
+/// A fixed-size lime mark. [seek] is two phones looking, [answer] is one phone
+/// waiting on the other, and [turn] is work still in progress. The box does not
+/// change size while it plays, so the words around it stay where they are.
+class LuarMotion extends StatefulWidget {
+  const LuarMotion({super.key, this.kind = LuarMotionKind.turn, this.size = 88, this.color = lime, this.label = ''});
+  final LuarMotionKind kind;
+  final double size;
+  final Color color;
+  final String label;
 
   @override
-  State<WaitingDots> createState() => _WaitingDotsState();
+  State<LuarMotion> createState() => _LuarMotionState();
 }
 
-class _WaitingDotsState extends State<WaitingDots> with SingleTickerProviderStateMixin {
+class _LuarMotionState extends State<LuarMotion> with SingleTickerProviderStateMixin {
   late final AnimationController _play;
+  final _stroke = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  final _fill = Paint()..style = PaintingStyle.fill;
 
   @override
   void initState() {
     super.initState();
-    _play = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat();
+    _play = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
   }
 
   @override
@@ -461,53 +470,93 @@ class _WaitingDotsState extends State<WaitingDots> with SingleTickerProviderStat
     super.dispose();
   }
 
-  double _opacity(int index) {
-    final local = (_play.value + 1 - index / 3) % 1;
-    return local < 0.45 ? 1 : 0.2;
+  @override
+  Widget build(BuildContext context) {
+    final box = SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedBuilder(
+        animation: _play,
+        builder: (context, _) {
+          return CustomPaint(
+            painter: _MotionPainter(kind: widget.kind, t: _play.value, color: widget.color, stroke: _stroke, fill: _fill),
+          );
+        },
+      ),
+    );
+    final framed = RepaintBoundary(child: box);
+    if (widget.label.isEmpty) return framed;
+    return Semantics(label: widget.label, child: framed);
+  }
+}
+
+class _MotionPainter extends CustomPainter {
+  _MotionPainter({required this.kind, required this.t, required this.color, required this.stroke, required this.fill});
+  final LuarMotionKind kind;
+  final double t;
+  final Color color;
+  final Paint stroke;
+  final Paint fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final width = (size.shortestSide * 0.045).clamp(1.6, 3.0);
+    stroke.strokeWidth = width;
+    fill.color = color;
+    switch (kind) {
+      case LuarMotionKind.seek:
+        _seek(canvas, size);
+        break;
+      case LuarMotionKind.answer:
+        _answer(canvas, size, width);
+        break;
+      case LuarMotionKind.turn:
+        _turn(canvas, size, width);
+        break;
+    }
+  }
+
+  void _seek(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final orbit = size.shortestSide * 0.28;
+    final angle = t * math.pi * 2;
+    final ripple = size.shortestSide * (0.1 + 0.26 * t);
+    final fade = (170 * (1 - t)).round();
+    stroke.color = color.withAlpha(fade < 0 ? 0 : (fade > 255 ? 255 : fade));
+    canvas.drawCircle(center, ripple, stroke);
+    final dot = size.shortestSide * 0.055;
+    canvas.drawCircle(center + Offset(math.cos(angle), math.sin(angle)) * orbit, dot, fill);
+    canvas.drawCircle(center + Offset(math.cos(angle + math.pi), math.sin(angle + math.pi)) * orbit, dot, fill);
+  }
+
+  void _answer(Canvas canvas, Size size, double width) {
+    final y = size.height / 2;
+    final left = Offset(size.width * 0.3, y);
+    final right = Offset(size.width * 0.7, y);
+    final radius = size.shortestSide * 0.13;
+    canvas.drawCircle(left, radius, fill);
+    stroke.color = color;
+    canvas.drawArc(Rect.fromCircle(center: right, radius: radius), -math.pi / 2, math.pi * 2 * t, false, stroke);
+    final head = left + (right - left) * t;
+    canvas.drawCircle(head, math.max(width, radius * 0.38), fill);
+  }
+
+  void _turn(Canvas canvas, Size size, double width) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.shortestSide * 0.34;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+    stroke.color = color.withAlpha(70);
+    canvas.drawCircle(center, radius, stroke);
+    stroke.color = color;
+    final start = -math.pi / 2 + t * math.pi * 2;
+    const sweep = math.pi * 1.15;
+    canvas.drawArc(rect, start, sweep, false, stroke);
+    final head = start + sweep;
+    canvas.drawCircle(center + Offset(math.cos(head), math.sin(head)) * radius, width, fill);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final style = widget.style ?? DefaultTextStyle.of(context).style;
-    final font = style.fontSize ?? 16;
-    final color = style.color ?? DefaultTextStyle.of(context).style.color ?? lime;
-    final dot = font * 0.22;
-    final gap = dot * 0.9;
-    final slot = dot * 3 + gap * 2;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: widget.center ? CrossAxisAlignment.center : CrossAxisAlignment.start,
-      children: [
-        Text(widget.text, style: style, textAlign: widget.center ? TextAlign.center : TextAlign.left),
-        SizedBox(height: font * 0.28),
-        SizedBox(
-          width: slot,
-          height: dot,
-          child: AnimatedBuilder(
-            animation: _play,
-            builder: (context, _) {
-              return Row(
-                children: [
-                  for (var i = 0; i < 3; i++)
-                    Padding(
-                      padding: EdgeInsets.only(right: i == 2 ? 0 : gap),
-                      child: Opacity(
-                        opacity: _opacity(i),
-                        child: Container(
-                          width: dot,
-                          height: dot,
-                          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
+  bool shouldRepaint(_MotionPainter old) => old.t != t || old.kind != kind || old.color != color;
 }
 
 class MeetIcon extends StatelessWidget {

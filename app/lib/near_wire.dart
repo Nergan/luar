@@ -1,30 +1,37 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// Manufacturer payload: the letters "luar" and four bytes that differ per phone.
-const luarMagic = [0x6c, 0x75, 0x61, 0x72];
+/// Two marker bytes plus four that differ per phone. Six bytes fit beside the
+/// service UUID in one advertising packet.
+const luarMagic = [0x4c, 0x52];
 
 Uint8List luarMark(List<int> session) {
-  final out = Uint8List(8);
-  for (var i = 0; i < 4; i++) {
-    out[i] = luarMagic[i];
-  }
+  final out = Uint8List(6);
+  out[0] = luarMagic[0];
+  out[1] = luarMagic[1];
   for (var i = 0; i < 4 && i < session.length; i++) {
-    out[4 + i] = session[i];
+    out[2 + i] = session[i];
   }
   return out;
 }
 
 /// True for another phone that is on Luar's nearby screen. This phone's own advert is false.
 bool otherLuarMark(List<int>? data, List<int> self) {
-  if (data == null || data.length < 8 || self.length < 4) return false;
+  if (data == null || data.length < 6 || self.length < 4) return false;
+  if (data[0] != luarMagic[0] || data[1] != luarMagic[1]) return false;
   for (var i = 0; i < 4; i++) {
-    if (data[i] != luarMagic[i]) return false;
-  }
-  for (var i = 0; i < 4; i++) {
-    if (data[4 + i] != self[i]) return true;
+    if (data[2 + i] != self[i]) return true;
   }
   return false;
+}
+
+/// A row on the nearby screen. Either the service UUID or the mark is enough,
+/// because some phones return only one of them. The mark also excludes this
+/// phone. Other Bluetooth devices match neither.
+bool listedLuar({required bool service, required List<int>? mark, required List<int> self}) {
+  if (otherLuarMark(mark, self)) return true;
+  if (mark != null && mark.length >= 6 && mark[0] == luarMagic[0] && mark[1] == luarMagic[1]) return false;
+  return service;
 }
 
 sealed class NearMsg {}
