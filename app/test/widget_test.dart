@@ -73,10 +73,12 @@ void main() {
     final theirs = chatBalloonPath(size, mine: false);
     expect(mine.contains(const Offset(90, 30)), isTrue);
     expect(theirs.contains(const Offset(90, 30)), isTrue);
-    expect(mine.contains(const Offset(168, 66)), isTrue);
-    expect(theirs.contains(const Offset(10, 66)), isTrue);
-    expect(mine.contains(const Offset(10, 66)), isFalse);
-    expect(theirs.contains(const Offset(168, 66)), isFalse);
+    expect(mine.contains(const Offset(160, 64)), isTrue);
+    expect(theirs.contains(const Offset(20, 64)), isTrue);
+    expect(mine.contains(const Offset(176, 49)), isTrue);
+    expect(theirs.contains(const Offset(4, 49)), isTrue);
+    expect(mine.contains(const Offset(176, 69)), isFalse);
+    expect(theirs.contains(const Offset(4, 69)), isFalse);
   });
 
   testWidgets('a code paints without throwing', (tester) async {

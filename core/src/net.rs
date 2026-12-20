@@ -1,9 +1,8 @@
 //! One mailbox poll per call. The QR tick never reaches this module.
-//! One poll uploads the notes that are waiting, reads one inbox page, then
-//! receipts, read cursors, and presence. Each of those is one request, at
-//! most 20 notes, and the deadline stops the rest. `with_chat` is the only
-//! time the pad is open, so a send can seal while a request is in flight.
-//! Tokens stay here; the UI receives statuses and plaintext only.
+//! The upload, the inbox, and the delivery facts share one round trip.
+//! A page is at most 20 notes. Acks for that page always run, so a slow
+//! download cannot leave the sender on "sending". `with_chat` is the only
+//! time the pad is open. Tokens stay here.
 
 use crate::chat::Chat;
 use crate::proto::{self, now_secs, size_class, RELAY_SECS};
@@ -51,18 +50,75 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
     let mut sent = 0u64;
     let mut got = 0u64;
     let now = now_secs();
-    // The note leaves, and the inbox is read, before presence and receipts.
-    // Those extra calls used to spend the whole deadline, so a note stayed on
-    // this phone and the other phone never reached the download.
-    let (out_box, out_token, uploads) = touch.with_chat(|chat| {
+    let snap = touch.with_chat(|chat| {
         let (out_box, out_token) = chat.outbox_token()?;
-        Ok((out_box, out_token, chat.due_uploads(now, false)))
+        let (in_box, in_token) = chat.inbox_token()?;
+        Ok((
+            out_box,
+            out_token,
+            in_box,
+            in_token,
+            chat.due_uploads(now, false),
+            chat.last_seq(),
+            chat.saw_to_publish(),
+        ))
     })?;
-    for (id, wire) in uploads {
-        if deadline_passed(deadline) {
-            break;
-        }
-        match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+    let (out_box, out_token, in_box, in_token, uploads, after, cursor) = snap;
+    let server_put = server.to_string();
+    let server_get = server.to_string();
+    let server_rest = server.to_string();
+    // One open chat polls about once a second. This wave is a handful of
+    // mailbox calls, at most 20 notes, run together. The pad is not open.
+    let wave = std::thread::scope(|scope| {
+        let agent_put = agent.clone();
+        let puts = scope.spawn(move || {
+            let mut done = Vec::new();
+            for (id, wire) in uploads {
+                if deadline_passed(deadline) {
+                    break;
+                }
+                let result = retry_busy(|| put_envelope(&agent_put, &server_put, &out_box, &out_token, &wire));
+                done.push((id, result));
+            }
+            done
+        });
+        let agent_get = agent.clone();
+        let inbox = scope.spawn(move || retry_busy(|| get_envelopes(&agent_get, &server_get, &in_box, &in_token, after)));
+        let reach = "Luar cannot reach the mailbox. The note stays on this phone until it can.";
+        let agent_receipts = agent.clone();
+        let server_receipts = server_rest.clone();
+        let receipts = scope.spawn(move || list_receipts(&agent_receipts, &server_receipts, &out_box, &out_token));
+        let agent_post = agent.clone();
+        let server_post = server_rest.clone();
+        let posted = scope.spawn(move || {
+            if let Some(cursor) = cursor { post_saw(&agent_post, &server_post, &in_box, &in_token, cursor) } else { Ok(false) }
+        });
+        let agent_saw = agent.clone();
+        let server_saw = server_rest.clone();
+        let saw = scope.spawn(move || get_saw(&agent_saw, &server_saw, &out_box, &out_token));
+        let agent_gone = agent.clone();
+        let server_gone = server_rest.clone();
+        let gone = scope.spawn(move || get_gone(&agent_gone, &server_gone, &in_box, &in_token));
+        let agent_here = agent.clone();
+        let server_here = server_rest;
+        let here = scope.spawn(move || {
+            let _ = stamp_presence(&agent_here, &server_here, &out_box, &out_token);
+            presence_of(&agent_here, &server_here, &in_box, &in_token)
+        });
+        let uploaded = puts.join().unwrap_or_default();
+        let fetched = inbox.join().unwrap_or(Err(reach.into()));
+        let delivery = (
+            receipts.join().unwrap_or(Err(reach.into())),
+            posted.join().unwrap_or(Ok(false)),
+            saw.join().unwrap_or(Ok(None)),
+            gone.join().unwrap_or(Ok(false)),
+            here.join().unwrap_or(Ok((false, false))),
+        );
+        (uploaded, fetched, delivery)
+    });
+    let (uploaded, fetched, (receipts, posted_saw, peer_saw, gone, presence)) = wave;
+    for (id, result) in uploaded {
+        match result {
             Ok((seq, until)) => {
                 touch.with_chat(|chat| chat.mark_on_relay(&id, seq, until))?;
                 sent += 1;
@@ -72,19 +128,13 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
             }
         }
     }
-    let (in_box, in_token, after) = touch.with_chat(|chat| {
-        let (in_box, in_token) = chat.inbox_token()?;
-        Ok((in_box, in_token, chat.last_seq()))
-    })?;
-    if let Ok(envelopes) = retry_busy(|| get_envelopes(agent, server, &in_box, &in_token, after)) {
-        let mut pending = Vec::new();
+    let mut pending = Vec::new();
+    if let Ok(envelopes) = fetched {
         for item in envelopes {
             let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
             let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
             pending.push((seq, base64_decode(wire)?));
         }
-        // Accept the page once, then ack outside the pad. Acks stop at the
-        // deadline so a stuck mailbox cannot hold the next poll for minutes.
         let accepted = touch.with_chat(|chat| {
             let mut count = 0u64;
             for (_, bytes) in &pending {
@@ -96,70 +146,72 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
             Ok(count)
         })?;
         got += accepted;
-        let mut last = after;
-        for (seq, bytes) in pending {
-            if bytes.is_empty() {
-                last = last.max(seq);
-                continue;
-            }
-            if deadline_passed(deadline) {
-                break;
-            }
-            if ack_envelope(agent, server, &in_box, &in_token, seq).is_err() {
-                break;
-            }
-            last = last.max(seq);
-        }
-        touch.with_chat(|chat| chat.set_last_seq(last))?;
     }
-    if !deadline_passed(deadline) {
-        if let Ok(receipts) = list_receipts(agent, server, &out_box, &out_token) {
-            touch.with_chat(|chat| chat.settle_outbox(&receipts))?;
-            if !receipts.is_empty() && !deadline_passed(deadline) {
-                let _ = forget_receipts(agent, server, &out_box, &out_token, &receipts);
-            }
+    if let Ok(digests) = receipts {
+        touch.with_chat(|chat| chat.settle_outbox(&digests))?;
+        if !digests.is_empty() {
+            let _ = forget_receipts(agent, server, &out_box, &out_token, &digests);
         }
     }
-    if !deadline_passed(deadline) {
-        let cursor = touch.with_chat(|chat| Ok(chat.saw_to_publish()))?;
+    if posted_saw.unwrap_or(false) {
         if let Some(cursor) = cursor {
-            if let Ok(true) = post_saw(agent, server, &in_box, &in_token, cursor) {
-                touch.with_chat(|chat| chat.mark_saw_published(cursor))?;
-            }
-        }
-        if let Ok(Some(cursor)) = get_saw(agent, server, &out_box, &out_token) {
-            touch.with_chat(|chat| chat.raise_peer_saw(cursor))?;
-        }
-        if let Ok(true) = get_gone(agent, server, &in_box, &in_token) {
-            touch.with_chat(|chat| chat.mark_peer_gone())?;
+            touch.with_chat(|chat| chat.mark_saw_published(cursor))?;
         }
     }
-    let mut fresh = false;
-    if !deadline_passed(deadline) {
-        let _ = stamp_presence(agent, server, &out_box, &out_token);
-        if let Ok((is_fresh, online)) = presence_of(agent, server, &in_box, &in_token) {
-            fresh = is_fresh;
-            touch.with_chat(|chat| chat.set_peer_online(online))?;
-        }
+    if let Ok(Some(cursor)) = peer_saw {
+        touch.with_chat(|chat| chat.raise_peer_saw(cursor))?;
     }
-    if fresh && !deadline_passed(deadline) {
-        let again = touch.with_chat(|chat| Ok(chat.due_uploads(now_secs(), true)))?;
-        for (id, wire) in again {
-            if deadline_passed(deadline) {
-                break;
-            }
-            match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
-                Ok((seq, until)) => {
-                    touch.with_chat(|chat| chat.mark_on_relay(&id, seq, until))?;
-                    sent += 1;
+    if gone.unwrap_or(false) {
+        touch.with_chat(|chat| chat.mark_peer_gone())?;
+    }
+    if let Ok((fresh, online)) = presence {
+        touch.with_chat(|chat| chat.set_peer_online(online))?;
+        if fresh && !deadline_passed(deadline) {
+            let again = touch.with_chat(|chat| Ok(chat.due_uploads(now_secs(), true)))?;
+            for (id, wire) in again {
+                if deadline_passed(deadline) {
+                    break;
                 }
-                Err(err) => {
-                    touch.with_chat(|chat| chat.note_fail(&id, &err))?;
+                match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+                    Ok((seq, until)) => {
+                        touch.with_chat(|chat| chat.mark_on_relay(&id, seq, until))?;
+                        sent += 1;
+                    }
+                    Err(err) => {
+                        touch.with_chat(|chat| chat.note_fail(&id, &err))?;
+                    }
                 }
             }
         }
+    }
+    // The receiver already shows the note once it is accepted. The ack is what
+    // lets the sender leave "sending", so it is not dropped when the download
+    // used the deadline. One wave, at most one page.
+    let ack_ids: Vec<u64> = pending.iter().filter(|(_, bytes)| !bytes.is_empty()).map(|(seq, _)| *seq).collect();
+    let acked = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for seq in ack_ids {
+            let agent_ack = agent.clone();
+            let server_ack = server.to_string();
+            handles.push(scope.spawn(move || ack_envelope(&agent_ack, &server_ack, &in_box, &in_token, seq).is_ok()));
+        }
+        handles.into_iter().map(|handle| handle.join().unwrap_or(false)).collect::<Vec<_>>()
+    });
+    let mut last = after;
+    let mut ack_at = 0usize;
+    for (seq, bytes) in &pending {
+        if bytes.is_empty() {
+            last = last.max(*seq);
+            continue;
+        }
+        if ack_at >= acked.len() || !acked[ack_at] {
+            break;
+        }
+        ack_at += 1;
+        last = last.max(*seq);
     }
     touch.with_chat(|chat| {
+        chat.set_last_seq(last)?;
         chat.settle_outbox(&[])?;
         Ok(poll_result(chat, sent, got, false))
     })

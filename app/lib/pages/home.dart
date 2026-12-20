@@ -26,6 +26,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _nick = TextEditingController();
   List<Map<String, dynamic>> chats = [];
+  bool listed = false;
+  final leaving = <String>{};
   ReleaseUpdate? update;
   double progress = 0;
   bool installing = false;
@@ -52,7 +54,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _probe();
     _link = Timer.periodic(const Duration(seconds: 2), (_) => _probe());
-    _chats = Timer.periodic(const Duration(seconds: 15), (_) => _reload());
+    _chats = Timer.periodic(const Duration(seconds: 8), (_) => _reload());
   }
 
   @override
@@ -138,9 +140,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final raw = reply['chats'];
     if (!mounted) return;
     setState(() {
+      listed = true;
       chats = raw is List
           ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).where((item) => item['closing'] != true).toList()
           : [];
+      chats.sort((a, b) => ((b['at'] as num?)?.toInt() ?? 0).compareTo((a['at'] as num?)?.toInt() ?? 0));
       if (reply['ok'] == false) {
         final message = '${reply['error'] ?? ''}';
         error = message == 'Luar is still opening.' ? '' : message;
@@ -175,13 +179,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _forget(String conv, String name) async {
     if (!await confirmForgetChat(context, name)) return;
     if (!mounted) return;
-    final reply = await widget.session.command({'op': 'delete', 'conv': conv});
+    setState(() => leaving.add(conv));
+    final pending = widget.session.command({'op': 'delete', 'conv': conv});
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    final reply = await pending;
     if (!mounted) return;
     if (reply['ok'] != true) {
-      setState(() => error = '${reply['error'] ?? 'This chat could not be deleted.'}');
+      setState(() {
+        leaving.remove(conv);
+        error = '${reply['error'] ?? 'This chat could not be deleted.'}';
+      });
       return;
     }
     await _reload();
+    if (mounted) setState(() => leaving.remove(conv));
   }
 
   Future<void> _meet() async {
@@ -235,7 +246,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
           Expanded(
-            child: chats.isEmpty
+            child: !listed
+                ? const Center(child: LuarMotion(size: 88, label: 'Opening your chats'))
+                : chats.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.fromLTRB(24, 24, 24, 88),
                     child: Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
@@ -251,7 +264,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       final status = gone ? '' : '${chat['preview_status'] ?? ''}';
                       final spent = noteUnits((chat['preview_cost'] as num?)?.toInt() ?? 0, unitOf(chat));
                       final costLabel = !gone && (status == 'sending' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
-                      return Container(
+                      return Vanish(
+                        hide: leaving.contains('${chat['conv']}'),
+                        child: Container(
                         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
                         child: Row(
                           children: [
@@ -295,6 +310,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               icon: const Icon(Icons.delete_outline),
                             ),
                           ],
+                        ),
                         ),
                       );
                     },

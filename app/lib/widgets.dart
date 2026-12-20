@@ -77,9 +77,11 @@ class _QrPainter extends CustomPainter {
 }
 
 class BalanceBar extends StatelessWidget {
-  const BalanceBar({super.key, required this.balance, this.dense = false});
+  const BalanceBar({super.key, required this.balance, this.dense = false, this.aside});
   final Map<String, dynamic> balance;
   final bool dense;
+  /// A cost line that stays on this fixed row, so the composer does not grow.
+  final String? aside;
 
   @override
   Widget build(BuildContext context) {
@@ -106,7 +108,15 @@ class BalanceBar extends StatelessWidget {
                   ),
           ),
           const SizedBox(height: 4),
-          Text(stockLabel(balance), style: const TextStyle(fontSize: 12)),
+          Row(
+            children: [
+              Expanded(child: Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+              if (aside != null && aside!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(child: Text(aside!, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12))),
+              ],
+            ],
+          ),
         ],
       ),
     );
@@ -1167,68 +1177,98 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
   }
 }
 
-/// Speech balloon. The tail sits on the speaker's side, inside the box.
+/// Speech balloon. Corners stay filled. The tail points sideways, toward the writer.
 Path chatBalloonPath(Size size, {required bool mine}) {
   final width = size.width;
   final height = size.height;
-  const tail = 9.0;
+  const tail = 8.0;
   const inset = 1.2;
   var radius = 14.0;
   final left = inset;
   final top = inset;
-  final right = math.max(left + 8, width - inset);
-  final tip = math.max(top + 8, height - inset);
-  final bottom = math.max(top + 8, tip - tail);
-  final span = right - left;
+  final right = math.max(left + tail + 8, width - inset);
+  final bottom = math.max(top + 8, height - inset);
+  final bodyLeft = mine ? left : left + tail;
+  final bodyRight = mine ? right - tail : right;
+  final span = bodyRight - bodyLeft;
   if (radius * 2 > span) radius = span / 2;
-  final body = bottom - top;
-  if (body < radius * 2) radius = math.max(2, body / 2);
+  if (radius * 2 > bottom - top) radius = math.max(2, (bottom - top) / 2);
+  var tailTop = bottom - radius - 16;
+  var tailBot = bottom - radius - 2;
+  final sideTop = top + radius + 2;
+  if (tailTop < sideTop) tailTop = sideTop;
+  if (tailBot > bottom - radius - 2) tailBot = bottom - radius - 2;
+  if (tailBot < tailTop + 8) tailBot = tailTop + 8;
+  final tipY = (tailTop + tailBot) / 2;
   final path = Path();
   if (mine) {
-    path.moveTo(left + radius, top);
-    path.lineTo(right - radius, top);
-    path.arcToPoint(Offset(right, top + radius), radius: Radius.circular(radius));
-    path.lineTo(right, bottom - 2);
-    path.lineTo(right - 4, tip);
-    path.lineTo(right - 18, bottom);
-    path.lineTo(left + radius, bottom);
-    path.arcToPoint(Offset(left, bottom - radius), radius: Radius.circular(radius), clockwise: false);
-    path.lineTo(left, top + radius);
-    path.arcToPoint(Offset(left + radius, top), radius: Radius.circular(radius));
+    path.moveTo(bodyLeft + radius, top);
+    path.lineTo(bodyRight - radius, top);
+    path.quadraticBezierTo(bodyRight, top, bodyRight, top + radius);
+    path.lineTo(bodyRight, tailTop);
+    path.lineTo(right, tipY);
+    path.lineTo(bodyRight, tailBot);
+    path.lineTo(bodyRight, bottom - radius);
+    path.quadraticBezierTo(bodyRight, bottom, bodyRight - radius, bottom);
+    path.lineTo(bodyLeft + radius, bottom);
+    path.quadraticBezierTo(bodyLeft, bottom, bodyLeft, bottom - radius);
+    path.lineTo(bodyLeft, top + radius);
+    path.quadraticBezierTo(bodyLeft, top, bodyLeft + radius, top);
   } else {
-    path.moveTo(right - radius, top);
-    path.lineTo(left + radius, top);
-    path.arcToPoint(Offset(left, top + radius), radius: Radius.circular(radius), clockwise: false);
-    path.lineTo(left, bottom - 2);
-    path.lineTo(left + 4, tip);
-    path.lineTo(left + 18, bottom);
-    path.lineTo(right - radius, bottom);
-    path.arcToPoint(Offset(right, bottom - radius), radius: Radius.circular(radius));
-    path.lineTo(right, top + radius);
-    path.arcToPoint(Offset(right - radius, top), radius: Radius.circular(radius), clockwise: false);
+    path.moveTo(bodyRight - radius, top);
+    path.lineTo(bodyLeft + radius, top);
+    path.quadraticBezierTo(bodyLeft, top, bodyLeft, top + radius);
+    path.lineTo(bodyLeft, tailTop);
+    path.lineTo(left, tipY);
+    path.lineTo(bodyLeft, tailBot);
+    path.lineTo(bodyLeft, bottom - radius);
+    path.quadraticBezierTo(bodyLeft, bottom, bodyLeft + radius, bottom);
+    path.lineTo(bodyRight - radius, bottom);
+    path.quadraticBezierTo(bodyRight, bottom, bodyRight, bottom - radius);
+    path.lineTo(bodyRight, top + radius);
+    path.quadraticBezierTo(bodyRight, top, bodyRight - radius, top);
   }
   path.close();
   return path;
 }
 
 class ChatBalloon extends StatelessWidget {
-  const ChatBalloon({super.key, required this.mine, required this.picked, required this.child});
+  const ChatBalloon({super.key, required this.mine, required this.child});
   final bool mine;
-  final bool picked;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final fill = mine ? lime : ink;
-    final border = mine && picked ? ink : lime;
     return CustomPaint(
-      painter: _BalloonPainter(fill: fill, border: border, mine: mine),
+      painter: _BalloonPainter(fill: fill, border: lime, mine: mine),
       child: ClipPath(
         clipper: _BalloonClipper(mine: mine),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+          padding: EdgeInsets.fromLTRB(mine ? 12 : 18, 8, mine ? 18 : 12, 8),
           child: child,
         ),
+      ),
+    );
+  }
+}
+
+/// A short fade and collapse for a row that is leaving.
+class Vanish extends StatelessWidget {
+  const Vanish({super.key, required this.hide, required this.child});
+  final bool hide;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      alignment: Alignment.topCenter,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 140),
+        opacity: hide ? 0 : 1,
+        child: hide ? const SizedBox(width: double.infinity, height: 0) : child,
       ),
     );
   }

@@ -37,7 +37,9 @@ class _ChatPageState extends State<ChatPage> {
   bool sending = false;
   bool picking = false;
   bool compressing = false;
+  bool gifting = false;
   Uint8List? attachment;
+  final leaving = <String>{};
   bool _dropOnLeave = false;
   final selected = <String>{};
 
@@ -47,7 +49,7 @@ class _ChatPageState extends State<ChatPage> {
     title = widget.name;
     _text.addListener(_onCompose);
     _refresh();
-    _poll = Timer.periodic(const Duration(seconds: 2), (_) => _refresh(quiet: true));
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh(quiet: true));
   }
 
   @override
@@ -254,8 +256,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _gift() async {
+    if (gifting) return;
+    setState(() => gifting = true);
     final reply = await widget.session.command({'op': 'gift', 'conv': widget.conv});
-    setState(() => error = reply['ok'] == true ? 'One spare block was handed over.' : '${reply['error']}');
+    if (!mounted) return;
+    setState(() {
+      gifting = false;
+      error = reply['ok'] == true ? 'One spare block was handed over.' : '${reply['error']}';
+    });
     await _refresh();
   }
 
@@ -274,17 +282,24 @@ class _ChatPageState extends State<ChatPage> {
       ),
     );
     if (go != true || !mounted) return;
-    final reply = await widget.session.command({'op': 'drop', 'conv': widget.conv, 'ids': ids});
-    if (!mounted) return;
-    if (reply['ok'] != true) {
-      setState(() => error = '${reply['error'] ?? 'Those notes could not be deleted.'}');
-      return;
-    }
     setState(() {
+      leaving.addAll(ids);
       selected.clear();
       picking = false;
     });
+    final pending = widget.session.command({'op': 'drop', 'conv': widget.conv, 'ids': ids});
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    final reply = await pending;
+    if (!mounted) return;
+    if (reply['ok'] != true) {
+      setState(() {
+        leaving.removeAll(ids);
+        error = '${reply['error'] ?? 'Those notes could not be deleted.'}';
+      });
+      return;
+    }
     await _refresh();
+    if (mounted) setState(leaving.clear);
   }
 
   void _toggle(String id) {
@@ -332,7 +347,10 @@ class _ChatPageState extends State<ChatPage> {
               ]
             : null,
         bottom: loaded
-            ? PreferredSize(preferredSize: const Size.fromHeight(44), child: BalanceBar(balance: balance))
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(44),
+                child: BalanceBar(balance: balance, aside: cost == null ? null : _costLine(unit)),
+              )
             : null,
       ),
       body: Column(
@@ -359,7 +377,19 @@ class _ChatPageState extends State<ChatPage> {
                 children: [
                   const Text('Your side has much more Luarzinho. A spare block can be handed over.'),
                   const SizedBox(height: 8),
-                  OutlinedButton(onPressed: _gift, child: const Text('Hand over one block')),
+                  OutlinedButton(
+                    onPressed: gifting ? null : _gift,
+                    child: gifting
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              LuarMotion(size: 16),
+                              SizedBox(width: 8),
+                              Text('Handing over one block'),
+                            ],
+                          )
+                        : const Text('Hand over one block'),
+                  ),
                 ],
               ),
             ),
@@ -390,6 +420,7 @@ class _ChatPageState extends State<ChatPage> {
                             media: _media,
                             unit: unit,
                             picked: selected.contains(id),
+                            hide: leaving.contains(id),
                             onPress: picking ? () => _toggle(id) : null,
                             onHold: gone ? null : () => _toggle(id),
                             onCancel: !gone && !picking && inFlight ? () => _cancel(id) : null,
@@ -406,7 +437,6 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (cost != null) Text(_costLine(unit)),
                 if (attachment != null) ...[
                   const SizedBox(height: 8),
                   Row(
@@ -491,11 +521,12 @@ Widget _statusMark(String status, Color color) {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.media, required this.unit, required this.picked, this.onPress, this.onHold, this.onCancel});
+  const _Bubble({required this.message, required this.media, required this.unit, required this.picked, required this.hide, this.onPress, this.onHold, this.onCancel});
   final Map<String, dynamic> message;
   final Future<File?> Function(String id) media;
   final int unit;
   final bool picked;
+  final bool hide;
   final VoidCallback? onPress;
   final VoidCallback? onHold;
   final VoidCallback? onCancel;
@@ -512,7 +543,9 @@ class _Bubble extends StatelessWidget {
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12), child: Center(child: Text(line, textAlign: TextAlign.center)));
     }
     final foreground = mine ? ink : lime;
-    return Semantics(
+    return Vanish(
+      hide: hide,
+      child: Semantics(
       selected: picked,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -522,8 +555,8 @@ class _Bubble extends StatelessWidget {
           children: [
             if (picked)
               Positioned(
-                left: mine ? 0 : null,
-                right: mine ? null : 0,
+                left: mine ? null : 0,
+                right: mine ? 0 : null,
                 top: 0,
                 bottom: 0,
                 width: 4,
@@ -536,7 +569,6 @@ class _Bubble extends StatelessWidget {
                 constraints: const BoxConstraints(maxWidth: 280),
                 child: ChatBalloon(
                   mine: mine,
-                  picked: picked,
                   child: DefaultTextStyle(
                     style: TextStyle(color: foreground, fontSize: 16),
                     child: Column(
@@ -547,8 +579,23 @@ class _Bubble extends StatelessWidget {
                           future: media('${message['media']}'),
                           builder: (context, snapshot) {
                             final file = snapshot.data;
-                            if (file == null) return const Text('Photo');
-                            return Image.file(file, gaplessPlayback: true);
+                            if (file == null) return const LuarMotion(size: 18, label: 'Photo');
+                            return GestureDetector(
+                              onTap: onPress != null
+                                  ? null
+                                  : () {
+                                      Navigator.of(context).push(PageRouteBuilder<void>(
+                                        transitionDuration: const Duration(milliseconds: 180),
+                                        reverseTransitionDuration: const Duration(milliseconds: 140),
+                                        pageBuilder: (_, __, ___) => _PhotoPage(file: file),
+                                        transitionsBuilder: (_, animation, __, child) => FadeTransition(opacity: animation, child: child),
+                                      ));
+                                    },
+                              child: ClipRRect(
+                                borderRadius: luarRadius,
+                                child: Image.file(file, gaplessPlayback: true),
+                              ),
+                            );
                           },
                         ),
                         if (kind != 'sticker' && kind != 'image') Text(text),
@@ -582,6 +629,35 @@ class _Bubble extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+class _PhotoPage extends StatelessWidget {
+  const _PhotoPage({required this.file});
+  final File file;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: ink,
+      appBar: AppBar(
+        backgroundColor: ink,
+        title: const Text('Photo'),
+        actions: [
+          IconButton(
+            tooltip: 'Close',
+            onPressed: () => Navigator.of(context).pop(),
+            icon: const Icon(Icons.close, color: lime),
+          ),
+        ],
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          child: Image.file(file, fit: BoxFit.contain),
         ),
       ),
     );
