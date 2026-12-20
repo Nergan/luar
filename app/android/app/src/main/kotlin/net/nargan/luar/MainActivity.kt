@@ -1,6 +1,7 @@
 package net.nargan.luar
 
 import android.app.ActivityManager
+import android.bluetooth.BluetoothManager
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -86,6 +87,24 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "close") {
                     result.success(null)
                     finishAndRemoveTask()
+                    return@setMethodCallHandler
+                }
+                if (call.method == "bluetoothName") {
+                    val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
+                    val adapter = manager.adapter
+                    val next = call.argument<String>("name")
+                    val current = try {
+                        adapter?.name
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                    if (adapter != null && !next.isNullOrEmpty()) {
+                        try {
+                            adapter.name = next
+                        } catch (_: SecurityException) {
+                        }
+                    }
+                    result.success(current)
                     return@setMethodCallHandler
                 }
                 if (call.method == "restart") {

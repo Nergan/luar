@@ -20,6 +20,16 @@ void main() {
     expect(listedLuar(service: true, mark: luarMark(self), self: self), isFalse);
     expect(listedLuar(service: true, mark: Uint8List.fromList([1, 2, 3, 4, 5, 6]), self: self), isTrue);
     expect(listedLuar(service: false, mark: Uint8List.fromList([1, 2, 3, 4, 5, 6]), self: self), isFalse);
+    final advertised = luarAdvertName('Ada', self);
+    expect(advertised.startsWith('Lu:01020304 '), isTrue);
+    final heard = readLuarName(advertised, Uint8List.fromList([9, 9, 9, 9]));
+    expect(heard, isNotNull);
+    expect(heard!.self, isFalse);
+    expect(heard.nick, 'Ada');
+    expect(readLuarName(advertised, self)!.self, isTrue);
+    expect(listedLuar(service: false, mark: null, self: self, name: advertised), isFalse);
+    expect(listedLuar(service: false, mark: null, self: Uint8List.fromList([9, 9, 9, 9]), name: advertised), isTrue);
+    expect(listedLuar(service: false, mark: null, self: self, name: 'Headphones'), isFalse);
   });
 
   test('a slide moves both ways until someone locks', () {

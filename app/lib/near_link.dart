@@ -87,6 +87,7 @@ class NearLink {
   Timer? _locationWatch;
   Timer? _gone;
   bool _heard = false;
+  String? _radioName;
   Future<void> _queue = Future<void>.value();
   Uint8List? _latestSize;
   bool _drainingSize = false;
@@ -296,6 +297,9 @@ class NearLink {
     try {
       await _peripheral.stopAdvertising();
     } catch (_) {}
+    final previous = _radioName;
+    _radioName = null;
+    if (previous != null) await restoreBluetoothName(previous);
     final remote = _remote;
     _remote = null;
     _remoteChar = null;
@@ -403,9 +407,11 @@ class NearLink {
   void _keep(DiscoveredEventArgs event) {
     final mark = _markOf(event.advertisement);
     final service = event.advertisement.serviceUUIDs.contains(luarService);
-    if (!listedLuar(service: service, mark: mark, self: _mark)) return;
-    final id = mark != null && mark.length >= 6 ? _hex(mark) : event.peripheral.uuid.toString();
-    final name = event.advertisement.name?.trim();
+    final raw = event.advertisement.name;
+    if (!listedLuar(service: service, mark: mark, self: _mark, name: raw)) return;
+    final heard = readLuarName(raw, _mark);
+    final id = heard != null ? heard.token : (mark != null && mark.length >= 6 ? _hex(mark) : event.peripheral.uuid.toString());
+    final name = heard?.nick ?? raw?.trim();
     _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
     _dropStale();
   }
@@ -426,8 +432,6 @@ class NearLink {
   }
 
   Future<void> _publish(String nick) async {
-    final shown = nick.trim().isEmpty ? 'Luar' : nick.trim();
-    final name = shown.length > 18 ? shown.substring(0, 18) : shown;
     _local = GATTCharacteristic.mutable(
       uuid: luarControl,
       properties: const [GATTCharacteristicProperty.write, GATTCharacteristicProperty.notify],
@@ -441,9 +445,12 @@ class NearLink {
       includedServices: const [],
       characteristics: [_local!],
     ));
-    // The service UUID and a six-byte mark share one advertising packet. A scan
-    // filter hides that packet on some phones, so the list checks the record
-    // itself. Wi-Fi and mobile data are not part of the search.
+    // This Samsung hands the app the scan response and not the advertising
+    // packet. The response carries the name, so the Luar token lives there.
+    // The service UUID stays in the advertising packet for phones that do return it.
+    final current = await currentBluetoothName();
+    if (_radioName == null && (current == null || !current.startsWith('Lu:'))) _radioName = current;
+    final name = luarAdvertName(nick, _mark);
     final mark = ManufacturerSpecificData(id: _markId, data: luarMark(_mark));
     try {
       await _peripheral.startAdvertising(Advertisement(name: name, serviceUUIDs: [luarService], manufacturerSpecificData: [mark]));

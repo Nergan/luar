@@ -25,10 +25,52 @@ bool otherLuarMark(List<int>? data, List<int> self) {
   return false;
 }
 
-/// A row on the nearby screen. Either the service UUID or the mark is enough,
-/// because some phones return only one of them. The mark also excludes this
-/// phone. Other Bluetooth devices match neither.
-bool listedLuar({required bool service, required List<int>? mark, required List<int> self}) {
+/// What a scan response said. Some phones deliver only that packet, and it carries the name.
+class LuarHeard {
+  const LuarHeard(this.token, this.nick, this.self);
+  final String token;
+  final String nick;
+  final bool self;
+}
+
+/// The name goes out in the scan response: `Lu:` plus eight hex digits, then the nick.
+String luarAdvertName(String nick, List<int> session) {
+  final hex = [for (var i = 0; i < 4; i++) (i < session.length ? session[i] : 0).toRadixString(16).padLeft(2, '0')].join();
+  final shown = nick.trim();
+  final body = shown.isEmpty ? '' : ' ${shown.length > 12 ? shown.substring(0, 12) : shown}';
+  return 'Lu:$hex$body';
+}
+
+LuarHeard? readLuarName(String? raw, List<int> self) {
+  if (raw == null) return null;
+  final name = raw.trim();
+  if (!name.startsWith('Lu:') || name.length < 11) return null;
+  final hex = name.substring(3, 11);
+  final bytes = <int>[];
+  for (var i = 0; i < 8; i += 2) {
+    final byte = int.tryParse(hex.substring(i, i + 2), radix: 16);
+    if (byte == null) return null;
+    bytes.add(byte);
+  }
+  var mine = self.length >= 4;
+  if (mine) {
+    for (var i = 0; i < 4; i++) {
+      if (bytes[i] != (self[i] & 0xff)) {
+        mine = false;
+        break;
+      }
+    }
+  }
+  final nick = name.length > 12 ? name.substring(12).trim() : '';
+  return LuarHeard(hex, nick.isEmpty ? 'Luar' : nick, mine);
+}
+
+/// A row on the nearby screen. The name is the signal a scan response actually
+/// carries. The service UUID and the manufacturer mark still count when a phone
+/// returns them. This phone's own advert is left out.
+bool listedLuar({required bool service, required List<int>? mark, required List<int> self, String? name}) {
+  final heard = readLuarName(name, self);
+  if (heard != null) return !heard.self;
   if (otherLuarMark(mark, self)) return true;
   if (mark != null && mark.length >= 6 && mark[0] == luarMagic[0] && mark[1] == luarMagic[1]) return false;
   return service;

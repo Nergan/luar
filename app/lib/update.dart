@@ -123,6 +123,24 @@ Future<void> markLockReset(String root) async {
   } catch (_) {}
 }
 
+/// The adapter name, without changing it. Null when this is not Android.
+Future<String?> currentBluetoothName() async {
+  if (!Platform.isAndroid) return null;
+  try {
+    return await _install.invokeMethod<String>('bluetoothName');
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Put the phone's own Bluetooth name back after the nearby screen closes.
+Future<void> restoreBluetoothName(String name) async {
+  if (!Platform.isAndroid || name.isEmpty) return;
+  try {
+    await _install.invokeMethod<String>('bluetoothName', {'name': name});
+  } catch (_) {}
+}
+
 /// Drop a file lock left behind by a stuck check. Chats stay on disk.
 Future<void> restartToDropLock() async {
   if (!Platform.isAndroid) return;
