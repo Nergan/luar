@@ -126,7 +126,7 @@ fn read_nick(bytes: &[u8]) -> String {
     clean_nick(&String::from_utf8_lossy(&bytes[213..213 + n])).unwrap_or_default()
 }
 
-fn pack_secrets(pair: &Pair, nick: &str) -> Vec<u8> {
+pub(crate) fn pack_secrets(pair: &Pair, nick: &str) -> Vec<u8> {
     let mut out = vec![0u8; SECRETS_LEN];
     out[..16].copy_from_slice(&pair.conv);
     out[16..32].copy_from_slice(&pair.shower_box);
@@ -141,7 +141,7 @@ fn pack_secrets(pair: &Pair, nick: &str) -> Vec<u8> {
     out
 }
 
-fn pack_extension(conv: &[u8; 16], pad: &[u8]) -> Vec<u8> {
+pub(crate) fn pack_extension(conv: &[u8; 16], pad: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; 64];
     out[..4].copy_from_slice(b"EXT1");
     out[4..8].copy_from_slice(&(pad.len() as u32).to_le_bytes());
@@ -583,26 +583,41 @@ impl Receiving {
     }
 
     pub fn finish(self) -> Result<Produced, String> {
-        self.verify()?;
         let (head, pad) = self.assembled()?;
-        if self.conv == [0u8; 16] {
-            let pair = Pair {
-                role_shower_pad: pad,
-                conv: head[..16].try_into().unwrap(),
-                shower_box: head[16..32].try_into().unwrap(),
-                shower_read: head[32..64].try_into().unwrap(),
-                shower_write: head[64..96].try_into().unwrap(),
-                peer_box: head[96..112].try_into().unwrap(),
-                peer_read: head[112..144].try_into().unwrap(),
-                peer_write: head[144..176].try_into().unwrap(),
-            };
-            Ok(Produced::New(pair))
-        } else {
-            let mut conv = [0u8; 16];
-            conv.copy_from_slice(&head[8..24]);
-            Ok(Produced::Extension { conv, bytes: pad })
-        }
+        produced_from(&head, pad, self.conv)
     }
+}
+
+pub(crate) fn produced_from(head: &[u8], pad: Vec<u8>, conv: [u8; 16]) -> Result<Produced, String> {
+    if conv == [0u8; 16] {
+        if head.len() != SECRETS_LEN {
+            return Err("The meeting header is the wrong size.".into());
+        }
+        let declared = u32::from_le_bytes(head[176..180].try_into().unwrap()) as usize;
+        if declared != pad.len() || blake3::hash(&pad).as_bytes() != &head[180..212] {
+            return Err("The Luarzinho hash does not match. Meet again.".into());
+        }
+        return Ok(Produced::New(Pair {
+            role_shower_pad: pad,
+            conv: head[..16].try_into().unwrap(),
+            shower_box: head[16..32].try_into().unwrap(),
+            shower_read: head[32..64].try_into().unwrap(),
+            shower_write: head[64..96].try_into().unwrap(),
+            peer_box: head[96..112].try_into().unwrap(),
+            peer_read: head[112..144].try_into().unwrap(),
+            peer_write: head[144..176].try_into().unwrap(),
+        }));
+    }
+    if head.len() < 56 || &head[..4] != b"EXT1" {
+        return Err("This animation is not an addition to the current chat.".into());
+    }
+    let declared = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+    if head[8..24] != conv || declared != pad.len() || blake3::hash(&pad).as_bytes() != &head[24..56] {
+        return Err("The added Luarzinho does not match this chat.".into());
+    }
+    let mut found = [0u8; 16];
+    found.copy_from_slice(&head[8..24]);
+    Ok(Produced::Extension { conv: found, bytes: pad })
 }
 
 #[cfg(test)]

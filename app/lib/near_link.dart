@@ -79,6 +79,7 @@ class NearLink {
   bool _busy = false;
   Uint8List? _leadFrame;
   bool _closing = false;
+  int _mtu = 23;
   bool _started = false;
   bool _arming = false;
   bool _unsupported = false;
@@ -165,6 +166,7 @@ class NearLink {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     try {
       final mtu = await _central.requestMTU(peer.peripheral, mtu: 247);
+      if (mtu > _mtu) _mtu = mtu;
       if (mtu < 64) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
         await _central.requestMTU(peer.peripheral, mtu: 247);
@@ -228,6 +230,14 @@ class NearLink {
   Future<void> nudge() async {
     final frame = _leadFrame;
     if (frame != null && _leading) await send(frame);
+  }
+
+  /// Pad bytes that fit in one write after the five-byte frame header.
+  int get pieceRoom {
+    final room = _mtu - 3 - 5;
+    if (room < 8) return 8;
+    if (room > 160) return 160;
+    return room;
   }
 
   Future<void> send(Uint8List bytes) {

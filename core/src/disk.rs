@@ -1,6 +1,8 @@
-//! Small encrypted files. The pad itself stays in the app-private folder;
-//! Android encrypts that folder with the lock screen. Tokens and history
-//! are sealed again with the keystore key.
+//! Local files sealed with the phone key.
+//!
+//! `state.bin`, `pad.bin`, and saved photos all use XChaCha20-Poly1305.
+//! The pad used to be raw bytes in the app-private folder. A raw pad is
+//! still read once and then rewritten in the sealed form.
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -56,17 +58,25 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-pub fn punch_zeros(path: &Path, spans: &[(u64, usize)]) -> Result<(), String> {
-    if spans.is_empty() {
-        return Ok(());
+pub fn write_pad(path: &Path, key: &[u8; 32], pad: &[u8]) -> Result<(), String> {
+    let sealed = seal(key, pad)?;
+    write_atomic(path, &sealed)
+}
+
+/// Opens a pad. The second value is true when the file was still raw bytes,
+/// so the caller can replace it with the sealed form.
+pub fn read_pad(path: &Path, key: &[u8; 32], block: usize) -> Result<(Vec<u8>, bool), String> {
+    if block == 0 {
+        return Err("The Luarzinho file does not match its blocks.".into());
     }
-    let mut file = OpenOptions::new().write(true).open(path).map_err(|err| err.to_string())?;
-    for (offset, len) in spans {
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(*offset)).map_err(|err| err.to_string())?;
-        file.write_all(&vec![0u8; *len]).map_err(|err| err.to_string())?;
+    let packed = read_file(path)?;
+    if packed.len() >= 40 && (packed.len() - 40) % block == 0 && packed.len() % block != 0 {
+        return Ok((open_sealed(key, &packed)?, false));
     }
-    file.sync_all().map_err(|err| err.to_string())
+    if !packed.is_empty() && packed.len() % block == 0 {
+        return Ok((packed, true));
+    }
+    Err("The Luarzinho file does not match its blocks.".into())
 }
 
 pub fn wipe(buf: &mut [u8]) {

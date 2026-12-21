@@ -90,6 +90,11 @@ void main() {
     final hash = Uint8List.fromList(List.filled(32, 3));
     expect((decodeNear(hashFrame(hash))! as HashMsg).hash, hash);
     expect((decodeNear(entropyFrame(hash))! as EntropyMsg).bytes, hash);
+    final piece = Uint8List.fromList([9, 8, 7]);
+    final pad = decodeNear(padFrame(160, piece))! as PadMsg;
+    expect(pad.offset, 160);
+    expect(pad.bytes, piece);
+    expect((decodeNear(padAckFrame(320))! as PadAck).got, 320);
     final accept = decodeNear(acceptFrame('Bea', 1048576))! as AcceptMsg;
     expect(accept.nick, 'Bea');
     expect(accept.ceiling, 1048576);

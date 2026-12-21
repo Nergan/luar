@@ -109,6 +109,10 @@ struct State {
     /// Receipt digests already applied here, forgotten on the next poll.
     #[serde(default)]
     pending_forget: Vec<String>,
+    /// Peer already consumed our pad up to here, but this phone had not saved that yet.
+    /// Open finishes the skip before any new note can reuse those bytes.
+    #[serde(default)]
+    skip_until: u64,
 }
 
 pub struct Chat {
@@ -277,7 +281,7 @@ impl Chat {
             return Err("Both people need at least one block.".into());
         }
         std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-        disk::write_atomic(&dir.join("pad.bin"), &pair.role_shower_pad)?;
+        disk::write_pad(&dir.join("pad.bin"), key, &pair.role_shower_pad)?;
         let state = State {
             dirty: false,
             role,
@@ -316,6 +320,7 @@ impl Chat {
             peer_relay: false,
             pending_ack: Vec::new(),
             pending_forget: Vec::new(),
+            skip_until: 0,
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -365,7 +370,8 @@ impl Chat {
         let packed = disk::read_file(&dir.join("state.bin"))?;
         let plain = disk::open_sealed(key, &packed)?;
         let mut state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
-        let pad = disk::read_file(&dir.join("pad.bin"))?;
+        let bs = if state.bs == 0 { BLOCK } else { state.bs };
+        let (pad, legacy) = disk::read_pad(&dir.join("pad.bin"), key, bs as usize)?;
         let mut repaired = false;
         if state.bs == 0 {
             state.bs = BLOCK;
@@ -395,7 +401,6 @@ impl Chat {
         }
         spans.extend(chat.nonzero_committed_spans());
         if !spans.is_empty() {
-            disk::punch_zeros(&chat.dir.join("pad.bin"), &spans)?;
             for (offset, len) in &spans {
                 let start = *offset as usize;
                 let end = start + *len;
@@ -404,6 +409,10 @@ impl Chat {
                 }
             }
         }
+        if !spans.is_empty() || legacy {
+            chat.store_pad()?;
+        }
+        chat.catch_up()?;
         Ok(chat)
     }
 
@@ -442,6 +451,10 @@ impl Chat {
         let plain = serde_json::to_vec(&self.state).map_err(|err| err.to_string())?;
         let sealed = disk::seal(&self.key, &plain)?;
         disk::write_atomic(&self.dir.join("state.bin"), &sealed)
+    }
+
+    fn store_pad(&self) -> Result<(), String> {
+        disk::write_pad(&self.dir.join("pad.bin"), &self.key, &self.pad)
     }
 
     pub fn conv(&self) -> &str {
@@ -691,7 +704,7 @@ impl Chat {
         self.state.dirty = true;
         self.save_state()?;
 
-        let spans = self.commit_and_zero(&ranges);
+        self.commit_and_zero(&ranges);
         let sent_after = self.state.sent_bytes;
         let id_hex = hex_id(&id);
         let (text, media) = if kind == KIND_IMAGE {
@@ -729,7 +742,7 @@ impl Chat {
         self.remember_spend(cost);
         self.state.dirty = false;
         self.save_state()?;
-        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+        self.store_pad()?;
 
         if kind != KIND_SERVICE {
             let _ = self.maybe_nudge();
@@ -764,7 +777,14 @@ impl Chat {
         self.state.dirty = false;
         self.state.gift_nudge = false;
         self.save_state()?;
-        self.send(KIND_SERVICE, format!("gift:{index}").as_bytes())
+        match self.send(KIND_SERVICE, format!("gift:{index}").as_bytes()) {
+            Ok(sent) => Ok(sent),
+            Err(err) => {
+                self.state.blocks[index].owner = self.state.role;
+                self.save_state()?;
+                Err(err)
+            }
+        }
     }
 
     pub fn accept(&mut self, wire: &[u8]) -> Result<&'static str, String> {
@@ -801,7 +821,7 @@ impl Chat {
             self.rollback(opened.ack_got)?;
         }
         self.state.peer_saw = self.state.peer_saw.max(opened.ack_got);
-        let spans = self.erase_ranges(&opened.ranges);
+        self.erase_ranges(&opened.ranges);
         self.state.got_peer += opened.ranges.iter().map(|range| range.len as u64).sum::<u64>();
         let id_hex = hex_id(&opened.id);
         let hidden = self.state.tomb.iter().any(|item| item == &id_hex) || self.state.history.iter().any(|item| item.id == id_hex);
@@ -850,7 +870,7 @@ impl Chat {
         }
         self.push_seen(digest);
         self.save_state()?;
-        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+        self.store_pad()?;
         Ok("ok")
     }
 
@@ -894,24 +914,53 @@ impl Chat {
     }
 
     fn rollback(&mut self, ack_got: u64) -> Result<(), String> {
-        let extra = ack_got - self.state.sent_bytes;
-        let mut left = extra;
-        let mut spans = Vec::new();
-        while left > 0 {
-            let Some(index) = self.active_index() else { break };
-            let room = (self.bs() - self.state.blocks[index].send_at) as u64;
-            let take = room.min(left);
-            let start = self.state.blocks[index].send_at;
-            let range = Range { block: index as u32, start, len: take as u32 };
-            spans.extend(self.commit_and_zero(&[range]));
-            left -= take;
+        if ack_got > self.state.skip_until {
+            self.state.skip_until = ack_got;
+            self.save_state()?;
         }
-        self.state.warning = "This phone was behind the other one, so the overlapping Luarzinho was skipped. Unsent notes were sealed again.".into();
-        let pending: Vec<Outgoing> = self.state.outbox.drain(..).filter(|item| !item.on_server).collect();
+        self.catch_up()
+    }
+
+    /// Finish a skip that was saved before the bytes were burned. A crash in
+    /// between opens here and still refuses to spend those bytes again.
+    fn catch_up(&mut self) -> Result<(), String> {
+        let target = self.state.skip_until;
+        if target == 0 {
+            return Ok(());
+        }
+        if target > self.state.sent_bytes {
+            let mut left = target - self.state.sent_bytes;
+            while left > 0 {
+                let Some(index) = self.active_index() else { break };
+                let room = (self.bs() - self.state.blocks[index].send_at) as u64;
+                let take = room.min(left);
+                let start = self.state.blocks[index].send_at;
+                let range = Range { block: index as u32, start, len: take as u32 };
+                self.commit_and_zero(&[range]);
+                left -= take;
+            }
+            self.state.warning = "This phone was behind the other one, so the overlapping Luarzinho was skipped. Unsent notes were sealed again.".into();
+            self.save_state()?;
+            self.store_pad()?;
+        }
+        self.reseal_behind()?;
+        self.state.skip_until = 0;
         self.save_state()?;
-        disk::punch_zeros(&self.dir.join("pad.bin"), &spans)?;
+        Ok(())
+    }
+
+    fn reseal_behind(&mut self) -> Result<(), String> {
+        let limit = self.state.skip_until;
+        let pending: Vec<Outgoing> = self
+            .state
+            .outbox
+            .iter()
+            .filter(|item| !item.on_server && item.sent_after <= limit)
+            .cloned()
+            .collect();
         for item in pending {
-            let twin = self.state.outbox.iter().any(|row| row.kind == item.kind && row.text == item.text && row.on_server);
+            let twin = self.state.outbox.iter().any(|row| row.id != item.id && row.kind == item.kind && row.text == item.text && row.on_server);
+            self.state.outbox.retain(|row| row.id != item.id);
             self.state.history.retain(|row| row.id != item.id);
             if twin {
                 continue;
@@ -927,7 +976,6 @@ impl Chat {
                 self.save_state()?;
             }
         }
-        self.save_state()?;
         Ok(())
     }
 
@@ -1005,10 +1053,7 @@ impl Chat {
             self.state.blocks.push(BlockState { owner: ((old_blocks + i) % 2) as u8, send_at: 0, erased: Vec::new() });
         }
         self.state.asked_gift = false;
-        let mut file = std::fs::OpenOptions::new().append(true).open(self.dir.join("pad.bin")).map_err(|err| err.to_string())?;
-        use std::io::Write;
-        file.write_all(extra).map_err(|err| err.to_string())?;
-        file.sync_all().map_err(|err| err.to_string())?;
+        self.store_pad()?;
         self.save_state()
     }
 
@@ -1440,7 +1485,8 @@ mod tests {
         assert!(chat.state.blocks[block].send_at == chat.bs() || chat.active_index() != Some(block));
         assert!(chat.state.blocks[block].send_at > at);
         assert!(chat.warning().contains("skipped"));
-        let pad = std::fs::read(root.join("a").join("pad.bin")).unwrap();
+        let (pad, legacy) = disk::read_pad(&root.join("a").join("pad.bin"), &[4u8; 32], chat.bs() as usize).unwrap();
+        assert!(!legacy);
         let width = chat.bs() as usize;
         let base = block * width;
         for i in at as usize..width {
@@ -1464,13 +1510,14 @@ mod tests {
         let unused = range.block as usize * width + kept as usize;
         drop(chat);
         let file = root.join("a").join("pad.bin");
-        let mut pad = std::fs::read(&file).unwrap();
+        let (mut pad, _) = disk::read_pad(&file, &[4u8; 32], width).unwrap();
         assert_eq!(pad[spent], 0);
         pad[spent] = 0x11;
         pad[unused] = 0x5A;
-        std::fs::write(&file, &pad).unwrap();
+        disk::write_pad(&file, &[4u8; 32], &pad).unwrap();
         let chat = Chat::open(&root.join("a"), &[4u8; 32]).unwrap();
-        let pad = std::fs::read(&file).unwrap();
+        let (pad, legacy) = disk::read_pad(&file, &[4u8; 32], width).unwrap();
+        assert!(!legacy);
         assert_eq!(pad[spent], 0);
         assert_eq!(pad[unused], 0x5A);
         assert_eq!(chat.state.blocks[range.block as usize].send_at, kept);
@@ -1521,6 +1568,26 @@ mod tests {
         assert_eq!(a.accept(&reply.wire).unwrap(), "ok");
         assert!(a.state.sent_bytes >= sent_bytes);
         assert!(a.warning().contains("behind"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_skip_is_finished_when_the_phone_opens_again() {
+        let root = scratch();
+        let (mut a, _b) = pair_chats(&root, 256 * 1024);
+        a.pad[..128].fill(0x5a);
+        disk::write_atomic(&a.dir.join("pad.bin"), &a.pad).unwrap();
+        a.state.skip_until = 128;
+        a.save_state().unwrap();
+        let dir = a.dir.clone();
+        let key = a.key;
+        drop(a);
+        let opened = Chat::open(&dir, &key).unwrap();
+        assert!(opened.state.sent_bytes >= 128);
+        assert_eq!(opened.state.skip_until, 0);
+        assert!(opened.pad[..128].iter().all(|byte| *byte == 0));
+        let (_, legacy) = disk::read_pad(&dir.join("pad.bin"), &key, opened.bs() as usize).unwrap();
+        assert!(!legacy);
         let _ = std::fs::remove_dir_all(&root);
     }
 

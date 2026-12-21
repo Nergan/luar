@@ -8,7 +8,7 @@ The mailbox is a Cloudflare Worker at <https://luar.makarka7923.workers.dev>. It
 
 ## Meeting
 
-One phone picks the other from the nearby list. The other accepts or declines. Both then choose the same amount on a shared slider. The smaller phone sets the ceiling, and Luar still leaves some free space. Each phone builds the pad itself, so those bytes are not sent through the air. The chat opens only after both phones compute the same mark. A request by itself does not create a chat.
+One phone picks the other from the nearby list. The other accepts or declines. Both then choose the same amount on a shared slider. The smaller phone sets the ceiling, and Luar still leaves some free space. The phone that sent the request builds the pad from the phone's random generator and sends those bytes to the other phone over Bluetooth. The chat opens only after both phones have the same bytes. A request by itself does not create a chat.
 
 After that they can write notes and send photos. The stock is shown in notes, with a rounded bar for how much this phone can still send, in the chat and in the list. Sending spends that phone's notes, and the other phone erases the same bytes when the note arrives. Reading does not spend the reader's own notes. The stock bar names the cost in notes before a note goes out. A note says sending as soon as you send it, and not delivered if the mailbox refuses it. The cost sits beside that status, and Cancel stops a note that has not arrived. Those notes stay spent. It says sent once the other phone has it, and seen once that phone opens the chat. The list shows the same status. Hold the row a note sits on to select it; several can be deleted on both phones at once. Deleting a chat removes it here and tells the other phone. Their chat stays until they open it, see that it was deleted, and leave. The chat list shows a dot when the other phone has opened Luar recently. A new name rides along with the next note. A photo is compressed and stays attached until you send, and the price is named before it goes out. The last whole block on each side stays for text, so a picture leaves that block alone. Phones on Android 11 and older also need location permission for the Bluetooth search. Luar does not read where the phone is. Declining a Bluetooth request returns to the nearby list.
 
@@ -57,7 +57,7 @@ flutter test
 
 ## Later
 
-The vault from the specification comes after this version. The pad is mixed from the camera frame, the motion sensor, and the phone's random generator. History lives in an encrypted state file. The screen talks to its own library, `libluar_core.so`.
+The vault from the specification comes after this version. A Bluetooth meeting takes the pad from the phone's random generator. A meeting through the on-screen code still mixes in a camera frame and the motion sensor. The pad file and the state file are both sealed with the phone key. The screen talks to its own library, `libluar_core.so`.
 
 ## License
 

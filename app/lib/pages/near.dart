@@ -51,6 +51,12 @@ class _NearPageState extends State<NearPage> {
   double meter = 0;
   bool denied = false;
   bool filling = false;
+  bool sending = false;
+  bool padOpen = false;
+  int gotStream = 0;
+  int sentStream = 0;
+  DateTime _lastHeal = DateTime.fromMillisecondsSinceEpoch(0);
+  final List<(int, Uint8List)> _earlyPad = [];
   bool committing = false;
   bool saved = false;
   bool opened = false;
@@ -59,7 +65,6 @@ class _NearPageState extends State<NearPage> {
   bool _declined = false;
   bool _returning = false;
   Uint8List? mine;
-  Uint8List? peerEntropy;
   Uint8List? localHash;
   Uint8List? remoteHash;
   Uint8List? repeat;
@@ -75,8 +80,15 @@ class _NearPageState extends State<NearPage> {
         unawaited(link.nudge());
         return;
       }
-      if (mine != null && peerEntropy == null && (phase == _Phase.sizing || phase == _Phase.generating)) {
-        unawaited(link.send(entropyFrame(mine!)));
+      if (role == 1 && phase == _Phase.generating) {
+        unawaited(link.send(padAckFrame(gotStream)));
+      }
+      if (role == 0 && phase == _Phase.generating && localHash != null && remoteHash == null && !sending && gotStream < sentStream) {
+        final idle = DateTime.now().difference(_lastHeal).inMilliseconds;
+        if (idle > 800) {
+          _lastHeal = DateTime.now();
+          unawaited(_resend(gotStream));
+        }
       }
       final frame = repeat;
       if (frame != null) unawaited(link.send(frame));
@@ -192,9 +204,13 @@ class _NearPageState extends State<NearPage> {
       case CommitMsg():
         if (phase != _Phase.sizing) return;
         _apply(nearRemoteCommit(agree));
-      case EntropyMsg(:final bytes):
-        peerEntropy = bytes;
-        if (agree.mark == NearMark.generating) unawaited(_fill());
+      case EntropyMsg():
+        break;
+      case PadMsg(:final offset, :final bytes):
+        unawaited(_takePad(offset, bytes));
+      case PadAck(:final got):
+        gotStream = got;
+        if (role == 0 && !sending && got < sentStream) unawaited(_resend(got));
       case HashMsg(:final hash):
         remoteHash = hash;
         unawaited(_commit());
@@ -241,9 +257,7 @@ class _NearPageState extends State<NearPage> {
     mine = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
     agree = NearAgree(size: defaultMeeting(maxBytes), maxBytes: maxBytes);
     widget.session.setMeeting(true);
-    final frame = entropyFrame(mine!);
-    repeat = frame;
-    unawaited(link.send(frame));
+    repeat = null;
     setState(() => phase = _Phase.sizing);
   }
 
@@ -317,14 +331,13 @@ class _NearPageState extends State<NearPage> {
   }
 
   Future<void> _fill() async {
-    if (filling || mine == null || peerEntropy == null) return;
+    if (filling || mine == null) return;
     filling = true;
     final opened = await widget.session.command({
       'op': 'meet_open',
       'size': agree.size,
       'role': role,
       'mine_b64': base64Encode(mine!),
-      'peer_b64': base64Encode(peerEntropy!),
       'nick': nick,
       'peer': peerName,
       'free': free,
@@ -335,29 +348,33 @@ class _NearPageState extends State<NearPage> {
       _stop('${opened['error']}');
       return;
     }
-    var real = 0.0;
-    final clock = Stopwatch()..start();
-    void paintSweep() {
-      if (!mounted) return;
-      final visual = clock.elapsedMilliseconds / 1600;
-      final capped = visual > 1 ? 1.0 : visual;
-      final shown = real >= 1 ? capped : (capped < real ? capped : real);
-      setState(() => meter = shown);
+    padOpen = true;
+    final early = List<(int, Uint8List)>.of(_earlyPad);
+    _earlyPad.clear();
+    for (final piece in early) {
+      await _acceptPad(piece.$1, piece.$2);
     }
+    if (role == 0) unawaited(_pump());
+  }
 
-    final sweep = Timer.periodic(const Duration(milliseconds: 16), (_) => paintSweep());
+  Future<void> _pump() async {
+    if (sending) return;
+    sending = true;
     try {
-      for (var i = 0; i < 120 && mounted && phase == _Phase.generating; i++) {
-        final step = await widget.session.command({'op': 'meet_step'});
+      while (mounted && phase == _Phase.generating) {
+        final step = await widget.session.command({'op': 'meet_pull'});
         if (!mounted) return;
         if (step['ok'] != true) {
           _stop('${step['error']}');
           return;
         }
+        final data = base64Decode('${step['data_b64'] ?? ''}');
+        final offset = (step['offset'] as num?)?.toInt() ?? 0;
+        sentStream = (step['got'] as num?)?.toInt() ?? sentStream;
         final filled = (step['filled'] as num?)?.toInt() ?? 0;
         final total = (step['total'] as num?)?.toInt() ?? 0;
-        real = total == 0 ? 0 : filled / total;
-        paintSweep();
+        if (mounted) setState(() => meter = total == 0 ? 0 : filled / total);
+        if (data.isNotEmpty) await _sendPiece(offset, data);
         if (step['done'] == true) {
           localHash = base64Decode('${step['hash_b64']}');
           final frame = hashFrame(localHash!);
@@ -365,15 +382,64 @@ class _NearPageState extends State<NearPage> {
           unawaited(link.send(frame));
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 16));
-      }
-      while (mounted && phase == _Phase.generating && clock.elapsedMilliseconds < 1600) {
-        await Future<void>.delayed(const Duration(milliseconds: 16));
       }
     } finally {
-      sweep.cancel();
+      sending = false;
     }
     if (!mounted || phase != _Phase.generating) return;
+    _swept = true;
+    if (mounted) setState(() => meter = 1);
+    await _commit();
+  }
+
+  Future<void> _resend(int offset) async {
+    final reply = await widget.session.command({'op': 'meet_rewind', 'offset': offset});
+    if (!mounted || reply['ok'] != true) return;
+    _lastHeal = DateTime.now();
+    await _pump();
+  }
+
+  Future<void> _sendPiece(int offset, Uint8List data) async {
+    final room = link.pieceRoom;
+    var at = 0;
+    while (at < data.length && mounted && phase == _Phase.generating) {
+      final n = room < data.length - at ? room : data.length - at;
+      await link.send(padFrame(offset + at, data.sublist(at, at + n)));
+      at += n;
+    }
+  }
+
+  Future<void> _takePad(int offset, Uint8List bytes) async {
+    if (role != 1 || phase != _Phase.generating) return;
+    if (!padOpen) {
+      _earlyPad.add((offset, Uint8List.fromList(bytes)));
+      return;
+    }
+    await _acceptPad(offset, bytes);
+  }
+
+  Future<void> _acceptPad(int offset, Uint8List bytes) async {
+    if (!mounted || phase != _Phase.generating) return;
+    final step = await widget.session.command({
+      'op': 'meet_push',
+      'offset': offset,
+      'data_b64': base64Encode(bytes),
+    });
+    if (!mounted) return;
+    if (step['ok'] != true) {
+      _stop('${step['error']}');
+      return;
+    }
+    gotStream = (step['got'] as num?)?.toInt() ?? gotStream;
+    final filled = (step['filled'] as num?)?.toInt() ?? 0;
+    final total = (step['total'] as num?)?.toInt() ?? 0;
+    setState(() => meter = total == 0 ? 0 : filled / total);
+    unawaited(link.send(padAckFrame(gotStream)));
+    if (step['done'] != true) return;
+    localHash = base64Decode('${step['hash_b64']}');
+    final frame = hashFrame(localHash!);
+    repeat = frame;
+    unawaited(link.send(frame));
     _swept = true;
     setState(() => meter = 1);
     await _commit();
@@ -475,7 +541,7 @@ class _NearPageState extends State<NearPage> {
             children: [
               Text(bytesLabel(agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               const SizedBox(height: 28),
-              if (generating) const LuarMotion(size: 36, label: 'Making the pad')
+              if (generating) const LuarMotion(size: 36, label: 'Sharing the pad')
               else if (agree.mark == NearMark.theyLocked) ...[
                 RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
                 const SizedBox(height: 18),

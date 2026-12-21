@@ -15,7 +15,7 @@ class HowPage extends StatelessWidget {
           Text('Two phones, one pad', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
           SizedBox(height: 12),
           _Sketch(
-            caption: 'In person. Bluetooth only carries the handshake. The pad stays on the two phones.',
+            caption: 'In person. The phone that asks builds the pad and sends those bytes over Bluetooth.',
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
@@ -26,7 +26,7 @@ class HowPage extends StatelessWidget {
             ),
           ),
           SizedBox(height: 8),
-          Text('You meet in person. One phone picks the other from the nearby list and sends a request. The other accepts or declines. Both phones then choose the same amount of Luarzinho on a shared slider. Each phone builds the pad itself. The chat opens only after both phones show the same mark.'),
+          Text('You meet in person. One phone picks the other from the nearby list and sends a request. The other accepts or declines. Both phones then choose the same amount of Luarzinho on a shared slider. The phone that asked builds the pad and sends it over Bluetooth. The chat opens only after both phones have the same bytes.'),
           SizedBox(height: 16),
           Text('Sending spends it', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
           SizedBox(height: 8),

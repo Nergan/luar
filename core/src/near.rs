@@ -1,20 +1,28 @@
 //! A Bluetooth meeting.
 //!
-//! Both phones mix the same seed from the two entropy values, then this side
-//! fills the pad in 256 KB steps. One step is one command. The chat is written
-//! only after the other phone's hash matches.
+//! The phone that asked builds a real pad from the operating system's random
+//! bytes, 256 KB at a time, then hands that pad to the other phone in small
+//! pieces. Nothing is expanded from a short seed. The chat is written only
+//! after the received bytes hash to the same mark.
 
-use crate::ceremony::{room_for, Produced};
+use crate::ceremony::{pack_extension, pack_secrets, produced_from, room_for, Produced};
 use crate::chat::Pair;
+use crate::proto::SECRETS_LEN;
 use zeroize::Zeroize;
 
-const CHUNK: usize = 256 * 1024;
+const GEN: usize = 256 * 1024;
+const CHUNK: usize = 160;
 
 pub struct NearMeet {
-    seed: [u8; 32],
-    pad: Vec<u8>,
-    filled: usize,
     role: u8,
+    pad: Vec<u8>,
+    generated: usize,
+    header: Vec<u8>,
+    /// Next byte of `header || pad` the sender should hand to the link.
+    cursor: usize,
+    /// Covered ranges of `header || pad`, receiver only.
+    got: Vec<(usize, usize)>,
+    sensor: Vec<u8>,
     conv: [u8; 16],
     peer: String,
     ours: String,
@@ -22,31 +30,26 @@ pub struct NearMeet {
 
 impl Drop for NearMeet {
     fn drop(&mut self) {
-        self.seed.zeroize();
         self.pad.zeroize();
+        self.header.zeroize();
+        self.sensor.zeroize();
     }
 }
 
 impl NearMeet {
-    pub fn open(
-        size: u32,
-        role: u8,
-        mine: &[u8; 32],
-        peer_entropy: &[u8; 32],
-        conv: [u8; 16],
-        peer: &str,
-        ours: &str,
-        free: u64,
-    ) -> Result<Self, String> {
+    pub fn open(size: u32, role: u8, sensor: &[u8], conv: [u8; 16], peer: &str, ours: &str, free: u64) -> Result<Self, String> {
         if role > 1 {
             return Err("Unknown role.".into());
         }
         let size = room_for(size, free)?;
         Ok(Self {
-            seed: near_seed(mine, peer_entropy, size, &conv),
-            pad: vec![0u8; size as usize],
-            filled: 0,
             role,
+            pad: vec![0u8; size as usize],
+            generated: if role == 0 { 0 } else { size as usize },
+            header: Vec::new(),
+            cursor: 0,
+            got: Vec::new(),
+            sensor: sensor.to_vec(),
             conv,
             peer: peer.to_string(),
             ours: ours.to_string(),
@@ -65,65 +68,222 @@ impl NearMeet {
         &self.ours
     }
 
-    /// Fills at most one chunk. Returns bytes filled, the full length, and whether it is done.
-    pub fn step(&mut self) -> (usize, usize, bool) {
-        if self.filled < self.pad.len() {
-            let end = (self.filled + CHUNK).min(self.pad.len());
-            let mut hasher = blake3::Hasher::new_derive_key("luar-near-pad-v1");
-            hasher.update(&self.seed);
-            let mut reader = hasher.finalize_xof();
-            reader.set_position(self.filled as u64);
-            reader.fill(&mut self.pad[self.filled..end]);
-            self.filled = end;
+    pub fn ready(&self) -> bool {
+        self.sealed() && (self.role == 0 || self.prefix() == self.span())
+    }
+
+    /// Pad bytes already generated, or already handed across, out of the pad length.
+    pub fn meter(&self) -> (usize, usize) {
+        if self.role == 0 && self.generated < self.pad.len() {
+            return (self.generated, self.pad.len());
         }
-        (self.filled, self.pad.len(), self.filled == self.pad.len())
+        let cursor = if self.role == 0 { self.cursor } else { self.prefix() };
+        let into_pad = cursor.saturating_sub(self.header_len());
+        (into_pad.min(self.pad.len()), self.pad.len())
     }
 
-    pub fn complete(&self) -> bool {
-        self.filled == self.pad.len() && !self.pad.is_empty()
+    /// Contiguous bytes of the whole transfer, including the header.
+    pub fn got(&self) -> usize {
+        if self.role == 0 {
+            self.cursor
+        } else {
+            self.prefix()
+        }
     }
 
-    pub fn hash(&self) -> [u8; 32] {
-        *blake3::hash(&self.pad).as_bytes()
+    /// One piece for the link. An empty piece means this call only filled more
+    /// of the local pad. `done` means every byte has been handed to the link.
+    pub fn pull(&mut self) -> Result<(usize, Vec<u8>, bool), String> {
+        if self.role != 0 {
+            return Err("This phone is receiving the pad.".into());
+        }
+        self.produce()?;
+        if !self.sealed() {
+            return Ok((0, Vec::new(), false));
+        }
+        let span = self.span();
+        if self.cursor >= span {
+            return Ok((self.cursor, Vec::new(), true));
+        }
+        let start = self.cursor;
+        let end = (start + CHUNK).min(span);
+        let bytes = self.copy_range(start, end);
+        self.cursor = end;
+        Ok((start, bytes, self.cursor == span))
+    }
+
+    pub fn rewind(&mut self, offset: usize) -> Result<(), String> {
+        if self.role != 0 {
+            return Err("This phone is receiving the pad.".into());
+        }
+        if !self.sealed() {
+            return Err("The Luarzinho is not ready.".into());
+        }
+        if offset > self.span() {
+            return Err("That resume point is past the pad.".into());
+        }
+        self.cursor = offset;
+        Ok(())
+    }
+
+    pub fn push(&mut self, offset: usize, data: &[u8]) -> Result<bool, String> {
+        if self.role != 1 {
+            return Err("This phone is sending the pad.".into());
+        }
+        let Some(end) = offset.checked_add(data.len()) else {
+            return Err("That piece sits past the end of the pad.".into());
+        };
+        if end > self.span() {
+            return Err("That piece sits past the end of the pad.".into());
+        }
+        if data.is_empty() {
+            return Ok(self.ready());
+        }
+        if self.conflicts(offset, data) {
+            return Err("A pad piece arrived changed. Start the meeting again.".into());
+        }
+        self.write_range(offset, data);
+        self.cover(offset, end);
+        Ok(self.ready())
+    }
+
+    pub fn hash(&self) -> Result<[u8; 32], String> {
+        if !self.sealed() || (self.role == 1 && !self.ready()) {
+            return Err("The Luarzinho is not ready.".into());
+        }
+        Ok(*blake3::hash(&self.pad).as_bytes())
     }
 
     pub fn commit(mut self) -> Result<Produced, String> {
-        if !self.complete() {
+        if !self.ready() {
             return Err("The Luarzinho is not ready.".into());
         }
+        let header = std::mem::take(&mut self.header);
         let pad = std::mem::take(&mut self.pad);
-        if self.conv != [0u8; 16] {
-            return Ok(Produced::Extension { conv: self.conv, bytes: pad });
+        produced_from(&header, pad, self.conv)
+    }
+
+    fn header_len(&self) -> usize {
+        if !self.header.is_empty() {
+            return self.header.len();
         }
-        Ok(Produced::New(pair_from(&self.seed, pad)))
+        if self.conv == [0u8; 16] { SECRETS_LEN } else { 64 }
+    }
+
+    fn span(&self) -> usize {
+        self.header_len() + self.pad.len()
+    }
+
+    fn sealed(&self) -> bool {
+        self.generated == self.pad.len() && !self.header.is_empty() && !self.pad.is_empty()
+    }
+
+    fn produce(&mut self) -> Result<(), String> {
+        if self.generated < self.pad.len() {
+            let end = (self.generated + GEN).min(self.pad.len());
+            fill_random(&mut self.pad[self.generated..end], &self.sensor, self.generated as u64)?;
+            self.generated = end;
+        }
+        if self.generated == self.pad.len() && self.header.is_empty() {
+            self.header = if self.conv == [0u8; 16] {
+                let pair = Pair::generate(self.pad.clone())?;
+                pack_secrets(&pair, &self.ours)
+            } else {
+                pack_extension(&self.conv, &self.pad)
+            };
+        }
+        Ok(())
+    }
+
+    fn copy_range(&self, start: usize, end: usize) -> Vec<u8> {
+        let mut out = vec![0u8; end - start];
+        let head = self.header.len();
+        if start < head {
+            let n = (end.min(head) - start).min(out.len());
+            out[..n].copy_from_slice(&self.header[start..start + n]);
+        }
+        if end > head {
+            let from = start.max(head);
+            let n = end - from;
+            let at = from - head;
+            out[from - start..from - start + n].copy_from_slice(&self.pad[at..at + n]);
+        }
+        out
+    }
+
+    fn write_range(&mut self, offset: usize, data: &[u8]) {
+        let head = self.header_len();
+        if self.header.len() < head {
+            self.header.resize(head, 0);
+        }
+        let end = offset + data.len();
+        if offset < head {
+            let n = end.min(head) - offset;
+            self.header[offset..offset + n].copy_from_slice(&data[..n]);
+        }
+        if end > head {
+            let from = offset.max(head);
+            let n = end - from;
+            let at = from - head;
+            self.pad[at..at + n].copy_from_slice(&data[from - offset..from - offset + n]);
+        }
+    }
+
+    fn prefix(&self) -> usize {
+        match self.got.first() {
+            Some((0, end)) => *end,
+            _ => 0,
+        }
+    }
+
+    fn cover(&mut self, start: usize, end: usize) {
+        self.got.push((start, end));
+        self.got.sort_unstable();
+        let mut merged = Vec::new();
+        for (start, end) in self.got.drain(..) {
+            if let Some((_, last)) = merged.last_mut() {
+                if start <= *last {
+                    *last = (*last).max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        self.got = merged;
+    }
+
+    fn conflicts(&self, offset: usize, data: &[u8]) -> bool {
+        let end = offset + data.len();
+        for &(start, stop) in &self.got {
+            let left = offset.max(start);
+            let right = end.min(stop);
+            if left >= right {
+                continue;
+            }
+            let have = self.copy_range(left, right);
+            let from = left - offset;
+            if data[from..from + have.len()] != have {
+                return true;
+            }
+        }
+        false
     }
 }
 
-pub fn near_seed(mine: &[u8; 32], peer: &[u8; 32], size: u32, conv: &[u8; 16]) -> [u8; 32] {
-    let (first, second) = if mine <= peer { (mine, peer) } else { (peer, mine) };
-    let mut hasher = blake3::Hasher::new_derive_key("luar-near-seed-v1");
-    hasher.update(first);
-    hasher.update(second);
-    hasher.update(&size.to_le_bytes());
-    hasher.update(conv);
-    *hasher.finalize().as_bytes()
-}
-
-fn pair_from(seed: &[u8; 32], pad: Vec<u8>) -> Pair {
-    let mut hasher = blake3::Hasher::new_derive_key("luar-near-pair-v1");
-    hasher.update(seed);
-    let mut raw = [0u8; 176];
-    hasher.finalize_xof().fill(&mut raw);
-    Pair {
-        role_shower_pad: pad,
-        conv: raw[0..16].try_into().unwrap(),
-        shower_box: raw[16..32].try_into().unwrap(),
-        shower_read: raw[32..64].try_into().unwrap(),
-        shower_write: raw[64..96].try_into().unwrap(),
-        peer_box: raw[96..112].try_into().unwrap(),
-        peer_read: raw[112..144].try_into().unwrap(),
-        peer_write: raw[144..176].try_into().unwrap(),
+fn fill_random(dst: &mut [u8], sensor: &[u8], at: u64) -> Result<(), String> {
+    getrandom::getrandom(dst).map_err(|err| err.to_string())?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"luar-sensor-v1");
+    hasher.update(sensor);
+    let mut extra = vec![0u8; dst.len()];
+    let mut reader = hasher.finalize_xof();
+    reader.set_position(at);
+    reader.fill(&mut extra);
+    for (cell, byte) in dst.iter_mut().zip(extra.iter()) {
+        *cell ^= byte;
     }
+    extra.zeroize();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -131,21 +291,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swapped_entropy_builds_the_same_pad() {
-        let mine = [1u8; 32];
-        let peer = [2u8; 32];
-        let mut left = NearMeet::open(256 * 1024, 0, &mine, &peer, [0u8; 16], "Bea", "Ada", 0).unwrap();
-        let mut right = NearMeet::open(256 * 1024, 1, &peer, &mine, [0u8; 16], "Ada", "Bea", 0).unwrap();
-        let (filled, total, done) = left.step();
-        assert!(done);
-        assert_eq!(filled, total);
-        right.step();
-        assert_eq!(left.hash(), right.hash());
+    fn the_received_pad_matches_byte_for_byte() {
+        let sensor = [7u8; 32];
+        let mut left = NearMeet::open(256 * 1024, 0, &sensor, [0u8; 16], "Bea", "Ada", 0).unwrap();
+        let mut right = NearMeet::open(256 * 1024, 1, &sensor, [0u8; 16], "Ada", "Bea", 0).unwrap();
+        assert!(right.hash().is_err());
+        let mut steps = 0;
+        loop {
+            let (offset, bytes, done) = left.pull().unwrap();
+            steps += 1;
+            if bytes.is_empty() {
+                assert!(done);
+                break;
+            }
+            if steps % 7 == 0 {
+                continue;
+            }
+            assert!(right.push(offset, &bytes).is_ok());
+            if done {
+                break;
+            }
+            assert!(steps < 20_000, "the pad transfer did not finish");
+        }
+        assert!(!right.ready());
+        left.rewind(0).unwrap();
+        loop {
+            let (offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                break;
+            }
+            right.push(offset, &bytes).unwrap();
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left.hash().unwrap(), right.hash().unwrap());
         let Produced::New(a) = left.commit().unwrap() else { panic!("new"); };
         let Produced::New(b) = right.commit().unwrap() else { panic!("new"); };
-        assert_eq!(a.conv, b.conv);
         assert_eq!(a.role_shower_pad, b.role_shower_pad);
+        assert_eq!(a.conv, b.conv);
         assert_eq!(a.shower_write, b.shower_write);
         assert_eq!(a.peer_write, b.peer_write);
+    }
+
+    #[test]
+    fn a_changed_piece_is_refused() {
+        let mut left = NearMeet::open(256 * 1024, 0, b"sensor", [0u8; 16], "", "", 0).unwrap();
+        let mut right = NearMeet::open(256 * 1024, 1, b"", [0u8; 16], "", "", 0).unwrap();
+        let (offset, mut bytes, _) = left.pull().unwrap();
+        right.push(offset, &bytes).unwrap();
+        bytes[0] ^= 0xff;
+        assert!(right.push(offset, &bytes).is_err());
     }
 }

@@ -502,7 +502,9 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             Ok(json!({"ok": true}))
         }
         "meet_open" => meet_open(inner, request),
-        "meet_step" => meet_step(inner),
+        "meet_step" | "meet_pull" => meet_pull(inner),
+        "meet_push" => meet_push(inner, request),
+        "meet_rewind" => meet_rewind(inner, request),
         "meet_commit" => meet_commit(inner, request),
         "set_hold" => {
             let Ritual::Show(show) = &mut inner.ritual else {
@@ -783,8 +785,7 @@ fn entropy32(request: &Value, key: &str) -> Result<[u8; 32], String> {
 fn meet_open(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let role = request.get("role").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-    let mine = entropy32(request, "mine_b64")?;
-    let peer_entropy = entropy32(request, "peer_b64")?;
+    let mine = entropy32(request, "mine_b64").unwrap_or([0u8; 32]);
     let conv = conv_of(request)?;
     if conv != [0u8; 16] {
         let id = hex::encode(conv);
@@ -793,22 +794,55 @@ fn meet_open(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let free = request.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
     let peer = clean_nick(request.get("peer").and_then(|v| v.as_str()).unwrap_or(""))?;
     let ours = requested_nick(inner, request)?;
-    let meet = NearMeet::open(size, role, &mine, &peer_entropy, conv, &peer, &ours, free)?;
+    let meet = NearMeet::open(size, role, &mine, conv, &peer, &ours, free)?;
     let total = size;
     inner.ritual = Ritual::Near(meet);
     Ok(json!({"ok": true, "total": total}))
 }
 
-fn meet_step(inner: &mut Inner) -> Result<Value, String> {
+fn meet_pull(inner: &mut Inner) -> Result<Value, String> {
     let Ritual::Near(meet) = &mut inner.ritual else {
         return Err("There is no Bluetooth meeting.".into());
     };
-    let (filled, total, done) = meet.step();
-    let mut value = json!({"ok": true, "filled": filled, "total": total, "done": done});
+    let (offset, bytes, done) = meet.pull()?;
+    let (filled, total) = meet.meter();
+    let mut value = json!({
+        "ok": true,
+        "offset": offset,
+        "data_b64": net::base64_encode(&bytes),
+        "got": meet.got(),
+        "filled": filled,
+        "total": total,
+        "done": done
+    });
     if done {
-        value["hash_b64"] = json!(net::base64_encode(&meet.hash()));
+        value["hash_b64"] = json!(net::base64_encode(&meet.hash()?));
     }
     Ok(value)
+}
+
+fn meet_push(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let Ritual::Near(meet) = &mut inner.ritual else {
+        return Err("There is no Bluetooth meeting.".into());
+    };
+    let offset = request.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let bytes = net::base64_decode(need_str(request, "data_b64")?)?;
+    let done = meet.push(offset, &bytes)?;
+    let (filled, total) = meet.meter();
+    let mut value = json!({"ok": true, "got": meet.got(), "filled": filled, "total": total, "done": done});
+    if done {
+        value["hash_b64"] = json!(net::base64_encode(&meet.hash()?));
+    }
+    Ok(value)
+}
+
+fn meet_rewind(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let Ritual::Near(meet) = &mut inner.ritual else {
+        return Err("There is no Bluetooth meeting.".into());
+    };
+    let offset = request.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    meet.rewind(offset)?;
+    Ok(json!({"ok": true, "got": meet.got()}))
 }
 
 fn meet_commit(inner: &mut Inner, request: &Value) -> Result<Value, String> {
@@ -817,10 +851,10 @@ fn meet_commit(inner: &mut Inner, request: &Value) -> Result<Value, String> {
         let Ritual::Near(meet) = &inner.ritual else {
             return Err("There is no Bluetooth meeting to save.".into());
         };
-        if !meet.complete() {
+        if !meet.ready() {
             return Err("The Luarzinho is not ready.".into());
         }
-        if got.as_slice() != meet.hash() {
+        if got.as_slice() != meet.hash()? {
             return Err("The two phones built different Luarzinho. Start again.".into());
         }
         (meet.role(), meet.peer().to_string(), meet.ours().to_string())
@@ -937,9 +971,16 @@ mod tests {
             "free": 0
         }));
         assert_eq!(opened.get("ok").and_then(|value| value.as_bool()), Some(true), "{opened}");
-        let step = core.command(&json!({"op": "meet_step"}));
-        assert_eq!(step.get("done").and_then(|value| value.as_bool()), Some(true), "{step}");
-        let hash = step.get("hash_b64").and_then(|value| value.as_str()).unwrap();
+        let mut hash = String::new();
+        for _ in 0..20_000 {
+            let step = core.command(&json!({"op": "meet_pull"}));
+            assert_eq!(step.get("ok").and_then(|value| value.as_bool()), Some(true), "{step}");
+            if step.get("done").and_then(|value| value.as_bool()) == Some(true) {
+                hash = step.get("hash_b64").and_then(|value| value.as_str()).unwrap().to_string();
+                break;
+            }
+        }
+        assert!(!hash.is_empty());
         let bad = core.command(&json!({"op": "meet_commit", "hash_b64": net::base64_encode(&[9u8; 32])}));
         assert_eq!(bad.get("ok").and_then(|value| value.as_bool()), Some(false), "{bad}");
         let list = core.command(&json!({"op": "list"}));

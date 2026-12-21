@@ -339,6 +339,18 @@ test("one poll puts, reads, and acks across the two mailboxes", async () => {
   assert.equal(denied.status, 401);
 });
 
+test("a nonce that is not a number is a bad request, not a dead mailbox", async () => {
+  const id = new Uint8Array(16);
+  const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {
+    mailbox_id: toHex(id),
+    read_hash: toHex(new Uint8Array(32)),
+    write_hash: toHex(new Uint8Array(32)),
+    nonce: "nope",
+  });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.error, "pow");
+});
+
 test("a bad proof is refused", async () => {
   const id = new Uint8Array(16);
   const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {

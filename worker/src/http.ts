@@ -1,4 +1,4 @@
-import { fromHex, proofOk, tokenHash } from "./pow.ts";
+import { fromHex, hashesEqual, proofOk, tokenHash } from "./pow.ts";
 import { clientIp, LEGACY_TTL_MS, MAX_WIRE, RELAY_TTL_MS, type Store } from "./store.ts";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
@@ -64,7 +64,12 @@ async function create(request: Request, store: Store, powBits: number): Promise<
   const id = fromHex(String(body.mailbox_id ?? ""));
   const readHash = fromHex(String(body.read_hash ?? ""));
   const writeHash = fromHex(String(body.write_hash ?? ""));
-  const nonce = BigInt(String(body.nonce ?? "0"));
+  let nonce: bigint;
+  try {
+    nonce = BigInt(String(body.nonce ?? "0"));
+  } catch {
+    return json({ error: "pow" }, 400);
+  }
   if (!id || id.length !== 16 || !readHash || readHash.length !== 32 || !writeHash || writeHash.length !== 32) {
     return json({ error: "pow" }, 400);
   }
@@ -211,68 +216,43 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
   if (!/^[0-9a-f]{32}$/.test(inbox)) return json({ error: "auth" }, 401);
   const readToken = fromHex(String(body.read_token ?? ""));
   if (!readToken || readToken.length !== 32) return json({ error: "auth" }, 401);
-  if ((await store.getGone(inbox, readToken)) === "auth") return json({ error: "auth" }, 401);
-  if ((await store.stamp(id, writeToken)) === "auth") return json({ error: "auth" }, 401);
+  const boxes = await store.loadBoxes([id, inbox]);
+  const mine = boxes.find((box) => box.id === id);
+  const theirs = boxes.find((box) => box.id === inbox);
+  if (!mine || !hashesEqual(mine.writeHash, tokenHash(writeToken))) return json({ error: "auth" }, 401);
+  if (!theirs || !hashesEqual(theirs.readHash, tokenHash(readToken))) return json({ error: "auth" }, 401);
 
   const putsIn = Array.isArray(body.puts) ? body.puts.slice(0, 20) : [];
-  const puts: Array<{ ok: boolean; seq?: number; expires_at?: number; error?: string }> = [];
-  for (const item of putsIn) {
-    const record = item && typeof item === "object" ? (item as { wire?: unknown; size_class?: unknown }) : {};
-    const wireText = typeof record.wire === "string" ? record.wire : "";
-    const wire = Buffer.from(wireText, "base64");
-    const sizeClass = Number(record.size_class);
-    if (wire.length === 0 || wire.length > MAX_WIRE) {
-      puts.push({ ok: false, error: "size" });
-      continue;
-    }
-    // An open chat retries the same note about once a second.
-    if (!(await store.allow(`put:${id}`, 120, 60_000))) {
-      puts.push({ ok: false, error: "rate" });
-      continue;
-    }
-    const seq = await store.put(id, writeToken, new Uint8Array(wire), sizeClass, RELAY_TTL_MS);
-    if (seq === "auth") return json({ error: "auth" }, 401);
-    if (typeof seq !== "number") {
-      puts.push({ ok: false, error: seq });
-      continue;
-    }
-    puts.push({ ok: true, seq, expires_at: Date.now() + RELAY_TTL_MS });
-  }
-
+  const sawCursor = body.saw !== null && body.saw !== undefined ? Number(body.saw) : null;
+  const postSaw = sawCursor !== null && Number.isFinite(sawCursor) && sawCursor >= 0 && sawCursor <= Number.MAX_SAFE_INTEGER;
   const forgets = Array.isArray(body.forget) ? body.forget.filter((item): item is string => typeof item === "string").slice(0, 20) : [];
-  if (forgets.length > 0 && (await store.forgetReceipts(id, writeToken, forgets)) === "auth") {
-    return json({ error: "auth" }, 401);
-  }
+  const [puts] = await Promise.all([
+    Promise.all(putsIn.map(async (item) => {
+      const record = item && typeof item === "object" ? (item as { wire?: unknown; size_class?: unknown }) : {};
+      const wireText = typeof record.wire === "string" ? record.wire : "";
+      const wire = Buffer.from(wireText, "base64");
+      const sizeClass = Number(record.size_class);
+      if (wire.length === 0 || wire.length > MAX_WIRE) return { ok: false, error: "size" };
+      const seq = await store.putFresh(id, new Uint8Array(wire), sizeClass, RELAY_TTL_MS);
+      if (typeof seq !== "number") return { ok: false, error: seq };
+      return { ok: true, seq, expires_at: Date.now() + RELAY_TTL_MS };
+    })),
+    store.markSeen(id),
+    postSaw ? store.raiseSaw(inbox, sawCursor as number) : Promise.resolve(),
+    forgets.length > 0 ? store.forgetReceipts(id, writeToken, forgets) : Promise.resolve("ok" as const),
+  ]);
 
-  const acked: number[] = [];
-  const ackList = Array.isArray(body.acks) ? body.acks.slice(0, 40) : [];
-  for (const seq of ackList) {
-    if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) continue;
-    const result = await store.ack(inbox, readToken, seq);
-    if (result === "auth") return json({ error: "auth" }, 401);
-    acked.push(seq);
-  }
+  const ackList = Array.isArray(body.acks) ? body.acks.filter((seq): seq is number => typeof seq === "number" && Number.isInteger(seq) && seq >= 0).slice(0, 40) : [];
+  const acked = await store.ackMany(inbox, readToken, ackList);
+  if (acked === "auth") return json({ error: "auth" }, 401);
 
   const after = Number(body.after ?? 0);
-  const rows = await store.list(inbox, readToken, Number.isFinite(after) && after > 0 ? after : 0);
-  if (rows === "auth") return json({ error: "auth" }, 401);
-  const receipts = await store.receipts(id, writeToken);
-  if (receipts === "auth") return json({ error: "auth" }, 401);
-
-  let sawPosted = false;
-  if (body.saw !== null && body.saw !== undefined) {
-    const cursor = Number(body.saw);
-    if (Number.isFinite(cursor) && cursor >= 0 && cursor <= Number.MAX_SAFE_INTEGER) {
-      if ((await store.setSaw(inbox, readToken, cursor)) === "auth") return json({ error: "auth" }, 401);
-      sawPosted = true;
-    }
-  }
-  const saw = await store.getSaw(id, writeToken);
-  if (saw === "auth") return json({ error: "auth" }, 401);
-  const gone = await store.getGone(inbox, readToken);
-  if (gone === "auth") return json({ error: "auth" }, 401);
-  const here = await store.presence(inbox, readToken);
-  if (here === "auth") return json({ error: "auth" }, 401);
+  const [rows, receipts] = await Promise.all([
+    store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0),
+    store.receiptsFresh(id),
+  ]);
+  const seenAt = theirs.seenAt;
+  const age = Date.now() - seenAt;
 
   return json({
     puts,
@@ -283,11 +263,11 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
       wire: Buffer.from(row.wire).toString("base64"),
     })),
     receipts,
-    saw,
-    saw_posted: sawPosted,
-    gone,
-    fresh: here.fresh,
-    seen_at: here.seen_at,
+    saw: mine.saw,
+    saw_posted: postSaw,
+    gone: theirs.gone,
+    fresh: seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS,
+    seen_at: seenAt,
   }, 200);
 }
 

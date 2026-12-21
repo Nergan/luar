@@ -118,6 +118,17 @@ class EntropyMsg extends NearMsg {
   final Uint8List bytes;
 }
 
+class PadMsg extends NearMsg {
+  PadMsg(this.offset, this.bytes);
+  final int offset;
+  final Uint8List bytes;
+}
+
+class PadAck extends NearMsg {
+  PadAck(this.got);
+  final int got;
+}
+
 class BusyMsg extends NearMsg {}
 
 Uint8List helloFrame(String nick, int ceiling, List<int> conv, List<int> node) {
@@ -158,6 +169,10 @@ Uint8List entropyFrame(List<int> bytes) => _typed(9, _fixed(bytes, 32));
 
 Uint8List busyFrame() => Uint8List.fromList([10]);
 
+Uint8List padFrame(int offset, List<int> bytes) => _typed(11, <int>[..._u32(offset), ...bytes]);
+
+Uint8List padAckFrame(int got) => _typed(12, _u32(got));
+
 NearMsg? decodeNear(Uint8List bytes) {
   if (bytes.isEmpty) return null;
   switch (bytes[0]) {
@@ -194,6 +209,12 @@ NearMsg? decodeNear(Uint8List bytes) {
       return EntropyMsg(Uint8List.fromList(bytes.sublist(1, 33)));
     case 10:
       return BusyMsg();
+    case 11:
+      if (bytes.length < 5) return null;
+      return PadMsg(_u32at(bytes, 1), Uint8List.fromList(bytes.sublist(5)));
+    case 12:
+      if (bytes.length < 5) return null;
+      return PadAck(_u32at(bytes, 1));
     default:
       return null;
   }
