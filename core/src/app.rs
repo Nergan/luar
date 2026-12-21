@@ -660,10 +660,9 @@ fn sync_op(lock: &Mutex<Inner>, request: &Value) -> Value {
     let result = if conv.is_empty() {
         sync_all_live(lock)
     } else {
-        // Five seconds covers the upload and the download. Receipts and
-        // presence continue on the next poll. A longer poll used to queue
-        // the next note behind a stack of timed-out replies.
-        sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(5))
+        // Twelve seconds covers a cold mailbox. A warm poll finishes much
+        // sooner. Receipts and presence continue on the next poll.
+        sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(12))
     };
     match result {
         Ok(value) => value,
@@ -688,7 +687,7 @@ fn sync_all_live(lock: &Mutex<Inner>) -> Result<Value, String> {
     let mut errors = Vec::new();
     // One budget for the whole pass, so a background check cannot hold the
     // files for a minute per chat. The next poll continues the rest.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let convs = {
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         list_chats(&guard)?

@@ -209,6 +209,14 @@ fn owned_cap(state: &State) -> u64 {
     state.blocks.iter().filter(|block| block.owner == state.role).count() as u64 * bs
 }
 
+/// A slow or busy mailbox is still trying. Only a real refusal is "not delivered".
+fn transient_failure(message: &str) -> bool {
+    message.contains("cannot reach")
+        || message.contains("is busy")
+        || message.contains("Too many tries")
+        || message.contains("answered 5")
+}
+
 fn note_status(state: &State, item: &Hist) -> &'static str {
     if item.dir == 1 {
         return "in";
@@ -223,7 +231,7 @@ fn note_status(state: &State, item: &Hist) -> &'static str {
     if out.delivered {
         return "sent";
     }
-    if !out.on_server && !out.fail.is_empty() {
+    if !out.on_server && !out.fail.is_empty() && !transient_failure(&out.fail) {
         return "error";
     }
     if out.on_server {
@@ -1043,10 +1051,15 @@ impl Chat {
         let Some(item) = self.state.outbox.iter_mut().find(|item| item.id == id) else {
             return Ok(());
         };
-        if item.on_server || item.delivered || item.fail == message {
+        if item.on_server || item.delivered {
             return Ok(());
         }
-        item.fail = message.to_string();
+        // A timeout or a busy mailbox is not a refusal. Leave the note sending.
+        let next = if transient_failure(message) { String::new() } else { message.to_string() };
+        if item.fail == next {
+            return Ok(());
+        }
+        item.fail = next;
         self.save_state()
     }
 
@@ -1625,7 +1638,9 @@ mod tests {
         let id = a.state.outbox[0].id.clone();
         let cost = a.summary_json()["preview_cost"].as_u64().unwrap();
         assert!(cost > 0);
-        a.note_fail(&id, "The mailbox is busy.").unwrap();
+        a.note_fail(&id, "Luar cannot reach the mailbox. The note stays on this phone until it can.").unwrap();
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("sending"));
+        a.note_fail(&id, "The mailbox refused this phone.").unwrap();
         assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("error"));
         assert!(a.due_uploads(1, false).len() == 1);
         assert!(a.recall_plan(&id).unwrap().is_none());

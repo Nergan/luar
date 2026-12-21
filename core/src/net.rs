@@ -760,5 +760,7 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build()
+    // A cold mailbox opens Mongo before it can answer. Three seconds gave up
+    // while that was still happening, and the note looked refused.
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build()
 }

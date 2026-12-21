@@ -75,7 +75,7 @@ async function create(request: Request, store: Store, powBits: number): Promise<
 }
 
 async function put(request: Request, store: Store, id: string): Promise<Response> {
-  if (!(await store.allow(`put:${id}`, 40, 60_000))) return json({ error: "rate" }, 429);
+  if (!(await store.allow(`put:${id}`, 120, 60_000))) return json({ error: "rate" }, 429);
   const token = bearer(request);
   if (!token) return json({ error: "auth" }, 401);
   const body = await readJson(request);
@@ -225,7 +225,8 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
       puts.push({ ok: false, error: "size" });
       continue;
     }
-    if (!(await store.allow(`put:${id}`, 40, 60_000))) {
+    // An open chat retries the same note about once a second.
+    if (!(await store.allow(`put:${id}`, 120, 60_000))) {
       puts.push({ ok: false, error: "rate" });
       continue;
     }

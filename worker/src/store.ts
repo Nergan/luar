@@ -306,9 +306,14 @@ interface LimitDoc {
   reset: number;
 }
 
+// Survives a reconnect inside one isolate. The indexes are already in place.
+let indexesKnown = false;
+
 export class MongoStore implements Store {
   private client: MongoClient | null = null;
   private ready: Promise<void> | null = null;
+  private reapedAt = new Map<string, number>();
+  private touched = 0;
   private env: Env;
 
   constructor(env: Env) {
@@ -316,13 +321,21 @@ export class MongoStore implements Store {
   }
 
   private async db() {
+    // A frozen isolate keeps the client object and a dead socket. The next
+    // command then stalls. Drop it once this store has been idle, and open
+    // one live connection for the rest of the poll.
+    if (this.client && Date.now() - this.touched > 1000) {
+      await this.client.close().catch(() => undefined);
+      this.client = null;
+      this.ready = null;
+    }
     if (!this.client) {
       const user = this.env.MONGO_USER ?? "";
       const pass = this.env.MONGO_PASS ?? "";
       const host = this.env.MONGO_HOST ?? "";
       this.client = new MongoClient(mongoUri(user, pass, host), {
         maxPoolSize: 1,
-        minPoolSize: 0,
+        minPoolSize: 1,
         serverSelectionTimeoutMS: 8_000,
         connectTimeoutMS: 8_000,
         socketTimeoutMS: 20_000,
@@ -331,23 +344,36 @@ export class MongoStore implements Store {
       } as unknown as MongoClientOptions);
       await this.client.connect();
     }
+    this.touched = Date.now();
     const database = this.client.db("luar");
     if (!this.ready) {
-      this.ready = (async () => {
-        await database.collection("envelopes").createIndex({ mailboxId: 1, seq: 1 }, { unique: true });
-        await database.collection("envelopes").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
-        await database.collection("envelopes").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-        await database.collection("chunks").createIndex({ mailboxId: 1, seq: 1, i: 1 }, { unique: true });
-        await database.collection("chunks").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-        await database.collection("receipts").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
-        await database.collection("receipts").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-      })().catch((error) => {
+      this.ready = this.ensureIndexes(database).catch((error) => {
         this.ready = null;
         throw error;
       });
     }
     await this.ready;
     return database;
+  }
+
+  // The indexes already exist after the first deploy. Checking that is one
+  // round trip; creating all seven of them again made every poll miss the
+  // phone's wait.
+  private async ensureIndexes(database: ReturnType<MongoClient["db"]>): Promise<void> {
+    if (indexesKnown) return;
+    const existing = await database.collection("envelopes").indexes();
+    if (existing.some((index) => index.name === "mailboxId_1_seq_1")) {
+      indexesKnown = true;
+      return;
+    }
+    await database.collection("envelopes").createIndex({ mailboxId: 1, seq: 1 }, { unique: true });
+    await database.collection("envelopes").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
+    await database.collection("envelopes").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await database.collection("chunks").createIndex({ mailboxId: 1, seq: 1, i: 1 }, { unique: true });
+    await database.collection("chunks").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await database.collection("receipts").createIndex({ mailboxId: 1, digest: 1 }, { unique: true });
+    await database.collection("receipts").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    indexesKnown = true;
   }
 
   async createMailbox(input: MailboxInput): Promise<"created" | "same" | "conflict"> {
@@ -376,8 +402,12 @@ export class MongoStore implements Store {
   }
 
   private async reap(mailbox: string): Promise<void> {
+    const nowMs = Date.now();
+    const last = this.reapedAt.get(mailbox) ?? 0;
+    if (nowMs - last < 60_000) return;
+    this.reapedAt.set(mailbox, nowMs);
     const db = await this.db();
-    const now = new Date();
+    const now = new Date(nowMs);
     await db.collection<EnvelopeDoc>("envelopes").deleteMany({ mailboxId: mailbox, expiresAt: { $lte: now } });
     await db.collection<ReceiptDoc>("receipts").deleteMany({ mailboxId: mailbox, expiresAt: { $lte: now } });
     const live = await db.collection<EnvelopeDoc>("envelopes").distinct("seq", { mailboxId: mailbox });
