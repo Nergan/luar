@@ -66,19 +66,17 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('a balloon tail sits on the speaker side', () {
+  test('a note is a rounded rectangle with the corners left empty', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     const size = Size(180, 72);
-    final mine = chatBalloonPath(size, mine: true);
-    final theirs = chatBalloonPath(size, mine: false);
-    expect(mine.contains(const Offset(90, 30)), isTrue);
-    expect(theirs.contains(const Offset(90, 30)), isTrue);
-    expect(mine.contains(const Offset(160, 64)), isTrue);
-    expect(theirs.contains(const Offset(20, 64)), isTrue);
-    expect(mine.contains(const Offset(176, 49)), isTrue);
-    expect(theirs.contains(const Offset(4, 49)), isTrue);
-    expect(mine.contains(const Offset(176, 69)), isFalse);
-    expect(theirs.contains(const Offset(4, 69)), isFalse);
+    final path = chatBalloonPath(size);
+    expect(path.contains(const Offset(90, 30)), isTrue);
+    expect(path.contains(const Offset(20, 36)), isTrue);
+    expect(path.contains(const Offset(160, 36)), isTrue);
+    expect(path.contains(const Offset(4, 4)), isFalse);
+    expect(path.contains(const Offset(176, 4)), isFalse);
+    expect(path.contains(const Offset(4, 69)), isFalse);
+    expect(path.contains(const Offset(176, 69)), isFalse);
   });
 
   testWidgets('a code paints without throwing', (tester) async {

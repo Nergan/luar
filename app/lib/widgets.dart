@@ -1177,59 +1177,14 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
   }
 }
 
-/// Speech balloon. Corners stay filled. The tail points sideways, toward the writer.
-Path chatBalloonPath(Size size, {required bool mine}) {
-  final width = size.width;
-  final height = size.height;
-  const tail = 8.0;
+/// A rounded rectangle. The same shape for both speakers.
+Path chatBalloonPath(Size size) {
   const inset = 1.2;
   var radius = 14.0;
-  final left = inset;
-  final top = inset;
-  final right = math.max(left + tail + 8, width - inset);
-  final bottom = math.max(top + 8, height - inset);
-  final bodyLeft = mine ? left : left + tail;
-  final bodyRight = mine ? right - tail : right;
-  final span = bodyRight - bodyLeft;
+  final rect = Rect.fromLTRB(inset, inset, math.max(inset + 8, size.width - inset), math.max(inset + 8, size.height - inset));
+  final span = math.min(rect.width, rect.height);
   if (radius * 2 > span) radius = span / 2;
-  if (radius * 2 > bottom - top) radius = math.max(2, (bottom - top) / 2);
-  var tailTop = bottom - radius - 16;
-  var tailBot = bottom - radius - 2;
-  final sideTop = top + radius + 2;
-  if (tailTop < sideTop) tailTop = sideTop;
-  if (tailBot > bottom - radius - 2) tailBot = bottom - radius - 2;
-  if (tailBot < tailTop + 8) tailBot = tailTop + 8;
-  final tipY = (tailTop + tailBot) / 2;
-  final path = Path();
-  if (mine) {
-    path.moveTo(bodyLeft + radius, top);
-    path.lineTo(bodyRight - radius, top);
-    path.quadraticBezierTo(bodyRight, top, bodyRight, top + radius);
-    path.lineTo(bodyRight, tailTop);
-    path.lineTo(right, tipY);
-    path.lineTo(bodyRight, tailBot);
-    path.lineTo(bodyRight, bottom - radius);
-    path.quadraticBezierTo(bodyRight, bottom, bodyRight - radius, bottom);
-    path.lineTo(bodyLeft + radius, bottom);
-    path.quadraticBezierTo(bodyLeft, bottom, bodyLeft, bottom - radius);
-    path.lineTo(bodyLeft, top + radius);
-    path.quadraticBezierTo(bodyLeft, top, bodyLeft + radius, top);
-  } else {
-    path.moveTo(bodyRight - radius, top);
-    path.lineTo(bodyLeft + radius, top);
-    path.quadraticBezierTo(bodyLeft, top, bodyLeft, top + radius);
-    path.lineTo(bodyLeft, tailTop);
-    path.lineTo(left, tipY);
-    path.lineTo(bodyLeft, tailBot);
-    path.lineTo(bodyLeft, bottom - radius);
-    path.quadraticBezierTo(bodyLeft, bottom, bodyLeft + radius, bottom);
-    path.lineTo(bodyRight - radius, bottom);
-    path.quadraticBezierTo(bodyRight, bottom, bodyRight, bottom - radius);
-    path.lineTo(bodyRight, top + radius);
-    path.quadraticBezierTo(bodyRight, top, bodyRight - radius, top);
-  }
-  path.close();
-  return path;
+  return Path()..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
 }
 
 class ChatBalloon extends StatelessWidget {
@@ -1245,7 +1200,7 @@ class ChatBalloon extends StatelessWidget {
       child: ClipPath(
         clipper: _BalloonClipper(mine: mine),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(mine ? 12 : 18, 8, mine ? 18 : 12, 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: child,
         ),
       ),
@@ -1282,7 +1237,7 @@ class _BalloonPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final path = chatBalloonPath(size, mine: mine);
+    final path = chatBalloonPath(size);
     canvas.drawPath(path, Paint()..color = fill..isAntiAlias = true);
     canvas.drawPath(
       path,
@@ -1304,7 +1259,7 @@ class _BalloonClipper extends CustomClipper<Path> {
   final bool mine;
 
   @override
-  Path getClip(Size size) => chatBalloonPath(size, mine: mine);
+  Path getClip(Size size) => chatBalloonPath(size);
 
   @override
   bool shouldReclip(covariant _BalloonClipper old) => old.mine != mine;
