@@ -70,7 +70,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_updates());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_updates());
+      unawaited(_reload());
+    }
   }
 
   void _queueNick() {
@@ -122,16 +125,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  bool _reloading = false;
+  Future<void>? _reloadTask;
 
-  Future<void> _reload() async {
-    if (_reloading) return;
-    _reloading = true;
-    try {
-      await _reloadNow();
-    } finally {
-      _reloading = false;
-    }
+  Future<void> _reload() {
+    final running = _reloadTask;
+    if (running != null) return running;
+    final task = _reloadNow();
+    _reloadTask = task;
+    return task.whenComplete(() {
+      if (identical(_reloadTask, task)) _reloadTask = null;
+    });
   }
 
   Future<void> _reloadNow() async {
@@ -246,14 +249,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
           Expanded(
-            child: !listed
-                ? const Center(child: LuarMotion(size: 88, label: 'Opening your chats'))
+            child: RefreshIndicator(
+              color: lime,
+              backgroundColor: ink,
+              onRefresh: _reload,
+              child: !listed
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: const [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: 'Opening your chats')))],
+                  )
                 : chats.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.fromLTRB(24, 24, 24, 88),
-                    child: Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 88),
+                    children: const [
+                      Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
+                    ],
                   )
                 : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.only(bottom: 88),
                     itemCount: chats.length,
                     itemBuilder: (context, index) {
@@ -263,7 +277,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       final preview = gone ? 'Deleted by the other phone' : '${chat['preview']}';
                       final status = gone ? '' : '${chat['preview_status'] ?? ''}';
                       final spent = noteUnits((chat['preview_cost'] as num?)?.toInt() ?? 0, unitOf(chat));
-                      final costLabel = !gone && (status == 'sending' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
+                      final costLabel = !gone && (status == 'sending' || status == 'mailbox' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
                       return Vanish(
                         hide: leaving.contains('${chat['conv']}'),
                         child: Container(
@@ -315,6 +329,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       );
                     },
                   ),
+            ),
           ),
             ],
           ),
@@ -349,9 +364,10 @@ class _ChatPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = preview.isEmpty ? 'No notes yet' : preview;
-    if (status == 'sending' || status == 'pending' || status == 'draft' || status == 'error') {
+    if (status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error') {
       final mark = switch (status) {
         'error' => const Text('not delivered', style: TextStyle(fontSize: 14)),
+        'mailbox' => const Text('at the mailbox', style: TextStyle(fontSize: 14)),
         _ => const LuarMotion(size: 16),
       };
       return Row(

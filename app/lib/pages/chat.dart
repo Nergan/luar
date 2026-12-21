@@ -48,6 +48,7 @@ class _ChatPageState extends State<ChatPage> {
     super.initState();
     title = widget.name;
     _text.addListener(_onCompose);
+    unawaited(widget.session.command({'op': 'hold', 'conv': widget.conv}));
     _refresh();
     _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh(quiet: true));
   }
@@ -56,6 +57,7 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     _poll?.cancel();
     _text.dispose();
+    unawaited(widget.session.command({'op': 'release', 'conv': widget.conv}));
     if (_dropOnLeave) {
       unawaited(widget.session.command({'op': 'delete', 'conv': widget.conv}));
     }
@@ -228,11 +230,55 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _attach() async {
     if (sending || compressing) return;
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
-    if (picked == null) return;
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+    final original = await picked.readAsBytes();
+    if (!mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Send this photo'),
+        content: const Text('A smaller photo spends less Luarzinho. The original is sent as it is when it fits in 1.5 MB.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, 'original'), child: const Text('Keep original')),
+          TextButton(onPressed: () => Navigator.pop(context, 'compress'), child: const Text('Compress')),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'original') {
+      if (original.length > 1500000) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('This photo is too large'),
+            content: const Text('Luar can send a photo up to 1.5 MB. Compress it, or pick a smaller one.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Compress')),
+            ],
+          ),
+        );
+        if (go != true || !mounted) {
+          setState(() => error = 'That photo is larger than 1.5 MB, so it was not attached.');
+          return;
+        }
+        await _useCompressed(original);
+        return;
+      }
+      setState(() {
+        attachment = original;
+        error = '';
+      });
+      _onCompose();
+      return;
+    }
+    await _useCompressed(original);
+  }
+
+  Future<void> _useCompressed(Uint8List original) async {
     setState(() => compressing = true);
     try {
-      final original = await picked.readAsBytes();
       var bytes = original;
       for (final quality in [70, 50, 35, 20]) {
         if (bytes.length <= 90000) break;
@@ -241,7 +287,7 @@ class _ChatPageState extends State<ChatPage> {
         bytes = Uint8List.fromList(compressed);
       }
       if (!mounted) return;
-      if (bytes.length > 1500 * 1024) {
+      if (bytes.length > 1500000) {
         setState(() => error = 'That photo is still larger than 1.5 MB after compression.');
         return;
       }
@@ -414,7 +460,7 @@ class _ChatPageState extends State<ChatPage> {
                           final message = messages[messages.length - 1 - index];
                           final id = '${message['id']}';
                           final status = '${message['status']}';
-                          final inFlight = status == 'sending' || status == 'pending' || status == 'draft' || status == 'error';
+                          final inFlight = status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error';
                           return _Bubble(
                             message: message,
                             media: _media,
@@ -509,6 +555,8 @@ Widget _statusMark(String status, Color color) {
       return LuarMotion(size: 12, color: color);
     case 'error':
       return Text('not delivered', style: style);
+    case 'mailbox':
+      return Text('at the mailbox', style: style);
     case 'sent':
       return Text('sent', style: style);
     case 'held':

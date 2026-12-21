@@ -1,8 +1,8 @@
 //! One mailbox poll per call. The QR tick never reaches this module.
-//! The upload, the inbox, and the delivery facts share one round trip.
-//! A page is at most 20 notes. Acks for that page always run, so a slow
-//! download cannot leave the sender on "sending". `with_chat` is the only
-//! time the pad is open. Tokens stay here.
+//! Puts, the inbox, receipts, and presence share one round trip.
+//! Acks are for the page saved on the previous poll, so a lost reply
+//! cannot delete a note this phone has not stored yet. `with_chat` is
+//! the only time the pad is open. Tokens stay here.
 
 use crate::chat::Chat;
 use crate::proto::{self, now_secs, size_class, RELAY_SECS};
@@ -15,6 +15,231 @@ pub trait OpenChat {
 }
 
 pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
+    if deadline_passed(deadline) {
+        return touch.with_chat(|chat| Ok(poll_result(chat, 0, 0, false)));
+    }
+    let closing = touch.with_chat(|chat| {
+        if !chat.is_closing() {
+            return Ok(None);
+        }
+        let (out_box, out_token) = chat.outbox_token()?;
+        Ok(Some((out_box, out_token, chat.warning().to_string())))
+    })?;
+    if let Some((out_box, out_token, warning)) = closing {
+        let drop_it = retry_busy(|| post_gone(agent, server, &out_box, &out_token)).is_ok();
+        return Ok(json!({"ok": true, "sent": 0, "got": 0, "drop": drop_it, "warning": warning}));
+    }
+    let (registered, boxes) = touch.with_chat(|chat| Ok((chat.registered(), chat.both_mailboxes()?)))?;
+    if !registered {
+        let mut failed: Option<String> = None;
+        for (id, read, write) in boxes {
+            if deadline_passed(deadline) {
+                break;
+            }
+            if let Err(err) = retry_busy(|| create_mailbox(agent, server, &id, &read, &write)) {
+                failed = Some(err);
+            }
+        }
+        if let Some(err) = failed {
+            touch.with_chat(|chat| remember_upload_failure(chat, &err))?;
+        } else if !deadline_passed(deadline) {
+            touch.with_chat(|chat| chat.set_registered())?;
+        }
+    }
+    let snap = touch.with_chat(|chat| {
+        let (out_box, out_token) = chat.outbox_token()?;
+        let (in_box, in_token) = chat.inbox_token()?;
+        let now = now_secs();
+        Ok((
+            out_box,
+            out_token,
+            in_box,
+            in_token,
+            fit_uploads(chat.due_uploads(now, chat.relay_ready())),
+            chat.last_seq(),
+            chat.saw_to_publish(),
+            chat.queued_acks(),
+            chat.queued_forgets(),
+        ))
+    })?;
+    let (out_box, out_token, in_box, in_token, uploads, after, cursor, queued_acks, queued_forgets) = snap;
+    let page = match retry_busy(|| poll_once(agent, server, &out_box, &out_token, &in_box, &in_token, &uploads, after, &queued_acks, &queued_forgets, cursor)) {
+        Ok(page) => page,
+        Err(err) if err.contains("answered 404") => return sync_separate(touch, agent, server, deadline),
+        Err(err) => return Err(err),
+    };
+    let mut sent = 0u64;
+    for (index, (id, _)) in uploads.iter().enumerate() {
+        match page.puts.get(index).map(interpret_put).unwrap_or(Err("The mailbox did not accept the note.".into())) {
+            Ok((seq, until)) => {
+                touch.with_chat(|chat| chat.mark_on_relay(id, seq, until))?;
+                sent += 1;
+            }
+            Err(err) => {
+                touch.with_chat(|chat| chat.note_fail(id, &err))?;
+            }
+        }
+    }
+    if !page.receipts.is_empty() {
+        touch.with_chat(|chat| chat.settle_outbox(&page.receipts))?;
+    }
+    if page.saw_posted {
+        if let Some(cursor) = cursor {
+            touch.with_chat(|chat| chat.mark_saw_published(cursor))?;
+        }
+    }
+    if let Some(peer) = page.saw {
+        touch.with_chat(|chat| chat.raise_peer_saw(peer))?;
+    }
+    if page.gone {
+        touch.with_chat(|chat| chat.mark_peer_gone())?;
+    }
+    touch.with_chat(|chat| chat.set_peer_online(page.online))?;
+    let previous_done = queued_acks.iter().all(|seq| page.acked.contains(seq));
+    let mut last = after;
+    let mut next_acks = Vec::new();
+    if previous_done {
+        if let Some(max) = queued_acks.iter().copied().max() {
+            last = last.max(max);
+        }
+    } else {
+        next_acks = queued_acks;
+    }
+    let mut got = 0u64;
+    let mut accepted = Vec::new();
+    for item in &page.envelopes {
+        let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+        let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
+        accepted.push((seq, base64_decode(wire)?));
+    }
+    let stored = touch.with_chat(|chat| {
+        let mut count = 0u64;
+        for (_, bytes) in &accepted {
+            if !bytes.is_empty() {
+                chat.accept(bytes)?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    })?;
+    got += stored;
+    if previous_done {
+        for (seq, bytes) in &accepted {
+            if bytes.is_empty() {
+                if next_acks.is_empty() {
+                    last = last.max(*seq);
+                }
+                continue;
+            }
+            next_acks.push(*seq);
+        }
+    }
+    touch.with_chat(|chat| {
+        chat.finish_poll(last, &next_acks, &page.receipts, page.fresh)?;
+        chat.settle_outbox(&[])?;
+        Ok(poll_result(chat, sent, got, false))
+    })
+}
+
+struct PollPage {
+    puts: Vec<Value>,
+    acked: Vec<u64>,
+    envelopes: Vec<Value>,
+    receipts: Vec<String>,
+    saw: Option<u64>,
+    saw_posted: bool,
+    gone: bool,
+    fresh: bool,
+    online: bool,
+}
+
+fn fit_uploads(uploads: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for item in uploads {
+        let next = bytes + item.1.len() / 3 * 4 + 128;
+        if !out.is_empty() && next > 4_500_000 {
+            break;
+        }
+        bytes = next;
+        out.push(item);
+    }
+    out
+}
+
+fn interpret_put(item: &Value) -> Result<(u64, u64), String> {
+    if item.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let reason = item.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        return Err(match reason {
+            "quota" => "The mailbox is full. The other phone needs to open Luar.".into(),
+            "rate" => "Too many tries. Wait a moment and Luar will try again.".into(),
+            "size" => "That note is larger than the mailbox allows.".into(),
+            _ => "The mailbox did not accept the note.".into(),
+        });
+    }
+    let seq = item.get("seq").and_then(|v| v.as_u64()).ok_or_else(|| "The mailbox did not accept the note.".to_string())?;
+    let fallback = now_secs().saturating_add(RELAY_SECS);
+    let until = item.get("expires_at").and_then(|v| v.as_u64()).map(|ms| ms / 1000).unwrap_or(fallback);
+    Ok((seq, until.max(now_secs())))
+}
+
+fn poll_once(
+    agent: &ureq::Agent,
+    server: &str,
+    out_box: &[u8; 16],
+    out_token: &[u8; 32],
+    in_box: &[u8; 16],
+    in_token: &[u8; 32],
+    uploads: &[(String, Vec<u8>)],
+    after: u64,
+    acks: &[u64],
+    forgets: &[String],
+    cursor: Option<u64>,
+) -> Result<PollPage, String> {
+    let puts: Vec<Value> = uploads
+        .iter()
+        .map(|(_, wire)| json!({"wire": base64_encode(wire), "size_class": size_class(wire.len())}))
+        .collect();
+    let body = json!({
+        "inbox": hex::encode(in_box),
+        "read_token": hex::encode(in_token),
+        "puts": puts,
+        "after": after,
+        "acks": acks,
+        "forget": forgets,
+        "saw": cursor,
+    });
+    let url = format!("{server}/v1/mailboxes/{}/poll", hex::encode(out_box));
+    let response = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", hex::encode(out_token)))
+        .send_json(body)
+        .map_err(http_err)?;
+    let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
+    let puts = parsed.get("puts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let acked = parsed
+        .get("acked")
+        .and_then(|v| v.as_array())
+        .map(|rows| rows.iter().filter_map(|v| v.as_u64()).collect())
+        .unwrap_or_default();
+    let envelopes = parsed.get("envelopes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let receipts = parsed
+        .get("receipts")
+        .and_then(|v| v.as_array())
+        .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let saw = parsed.get("saw").and_then(|v| v.as_u64());
+    let saw_posted = parsed.get("saw_posted").and_then(|v| v.as_bool()).unwrap_or(false);
+    let gone = parsed.get("gone").and_then(|v| v.as_bool()).unwrap_or(false);
+    let fresh = parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
+    let seen_at = parsed.get("seen_at").and_then(|v| v.as_u64()).unwrap_or(0);
+    let now = now_ms();
+    let age = now.saturating_sub(seen_at);
+    let online = seen_at > 0 && now + 5_000 >= seen_at && age <= 50_000;
+    Ok(PollPage { puts, acked, envelopes, receipts, saw, saw_posted, gone, fresh, online })
+}
+
+fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
     if deadline_passed(deadline) {
         return touch.with_chat(|chat| Ok(poll_result(chat, 0, 0, false)));
     }
@@ -535,5 +760,5 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(6)).build()
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build()
 }

@@ -248,6 +248,97 @@ test("deleting a chat is a flag, and a note can be withdrawn before it is acked"
   assert.equal(kept.body.error, "kept");
 });
 
+test("one poll puts, reads, and acks across the two mailboxes", async () => {
+  const store = new MemoryStore();
+  const out = new Uint8Array(16);
+  out[0] = 3;
+  const inn = new Uint8Array(16);
+  inn[0] = 4;
+  const outRead = new Uint8Array(32).fill(3);
+  const outWrite = new Uint8Array(32).fill(4);
+  const inRead = new Uint8Array(32).fill(5);
+  const inWrite = new Uint8Array(32).fill(6);
+  for (const [id, read, write] of [
+    [out, outRead, outWrite],
+    [inn, inRead, inWrite],
+  ] as const) {
+    const created = await call(store, "POST", "/v1/mailboxes", {
+      mailbox_id: toHex(id),
+      read_hash: toHex(blake3(read)),
+      write_hash: toHex(blake3(write)),
+      nonce: solve(id, 8).toString(),
+    });
+    assert.equal(created.status, 201);
+  }
+  const raw = Buffer.from("one-poll");
+  const wire = raw.toString("base64");
+  const sent = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(out)}/poll`,
+    { inbox: toHex(inn), read_token: toHex(inRead), puts: [{ wire, size_class: 32 }], after: 0, acks: [], saw: 40 },
+    outWrite,
+  );
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.puts[0].ok, true);
+  assert.equal(sent.body.saw_posted, true);
+  const seq = sent.body.puts[0].seq;
+
+  const got = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(inn)}/poll`,
+    { inbox: toHex(out), read_token: toHex(outRead), puts: [], after: 0, acks: [] },
+    inWrite,
+  );
+  assert.equal(got.status, 200);
+  assert.equal(got.body.envelopes.length, 1);
+  assert.equal(got.body.envelopes[0].wire, wire);
+  assert.equal(got.body.saw, 40);
+  assert.equal(got.body.fresh, true);
+
+  const acked = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(inn)}/poll`,
+    { inbox: toHex(out), read_token: toHex(outRead), puts: [], after: 0, acks: [seq] },
+    inWrite,
+  );
+  assert.equal(acked.status, 200);
+  assert.deepEqual(acked.body.acked, [seq]);
+  assert.equal(acked.body.envelopes.length, 0);
+
+  const receipt = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(out)}/poll`,
+    { inbox: toHex(inn), read_token: toHex(inRead), puts: [], after: 0, acks: [], forget: [] },
+    outWrite,
+  );
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.body.receipts.length, 1);
+  assert.equal(receipt.body.receipts[0], toHex(tokenHash(raw)));
+
+  const forgotten = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(out)}/poll`,
+    { inbox: toHex(inn), read_token: toHex(inRead), puts: [], forget: receipt.body.receipts },
+    outWrite,
+  );
+  assert.equal(forgotten.status, 200);
+  assert.equal(forgotten.body.receipts.length, 0);
+
+  const denied = await call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(out)}/poll`,
+    { inbox: toHex(inn), read_token: toHex(outRead), puts: [] },
+    outWrite,
+  );
+  assert.equal(denied.status, 401);
+});
+
 test("a bad proof is refused", async () => {
   const id = new Uint8Array(16);
   const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::SystemTime;
 use zeroize::Zeroize;
 
 enum Ritual {
@@ -22,6 +23,13 @@ enum Ritual {
     Near(NearMeet),
 }
 
+struct HeldChat {
+    conv: String,
+    chat: Chat,
+    state_modified: Option<SystemTime>,
+    pad_modified: Option<SystemTime>,
+}
+
 struct Inner {
     root: PathBuf,
     key: [u8; 32],
@@ -29,6 +37,9 @@ struct Inner {
     agent: ureq::Agent,
     server: String,
     ritual: Ritual,
+    /// The chat currently on screen. Its pad stays in memory until the screen closes.
+    hold: Option<String>,
+    cached: Option<HeldChat>,
 }
 
 struct Job {
@@ -95,6 +106,8 @@ impl Core {
                 agent: net::agent(),
                 server,
                 ritual: Ritual::Idle,
+                hold: None,
+                cached: None,
             })),
             scan: Arc::new(Scan {
                 stop: AtomicBool::new(false),
@@ -298,14 +311,33 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let op = request.get("op").and_then(|v| v.as_str()).unwrap_or("");
     match op {
         "list" => Ok(json!({"ok": true, "chats": list_chats(inner)?})),
+        "hold" => {
+            let conv = need_str(request, "conv")?;
+            check_conv(conv)?;
+            if inner.hold.as_deref() != Some(conv) {
+                inner.cached = None;
+                inner.hold = Some(conv.to_string());
+            }
+            Ok(json!({"ok": true}))
+        }
+        "release" => {
+            let conv = need_str(request, "conv")?;
+            if inner.hold.as_deref() == Some(conv) {
+                inner.hold = None;
+                inner.cached = None;
+            }
+            Ok(json!({"ok": true}))
+        }
         "preview" => {
             let conv = need_str(request, "conv")?;
             let kind = kind_of(need_str(request, "kind")?)?;
             let len = request.get("len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let chat = open_chat(inner, conv)?;
-            let mut value = chat.preview_as(kind, len, &profile_nick(inner));
-            value["ok"] = json!(value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
-            Ok(value)
+            let nick = profile_nick(inner);
+            with_local_chat(inner, conv, |chat| {
+                let mut value = chat.preview_as(kind, len, &nick);
+                value["ok"] = json!(value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false));
+                Ok(value)
+            })
         }
         "send" => {
             let conv = need_str(request, "conv")?;
@@ -315,42 +347,53 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             } else {
                 need_str(request, "text")?.as_bytes().to_vec()
             };
-            let mut chat = open_chat(inner, conv)?;
-            let sent = chat.send_as(kind, &body, &profile_nick(inner))?;
-            Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
+            let nick = profile_nick(inner);
+            with_local_chat(inner, conv, |chat| {
+                let sent = chat.send_as(kind, &body, &nick)?;
+                Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
+            })
         }
         "messages" => {
             let conv = need_str(request, "conv")?;
             let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-            let chat = open_chat(inner, conv)?;
-            let mut value = chat.messages_json(limit);
-            value["ok"] = json!(true);
-            value["balance"] = chat.balance_json();
-            Ok(value)
+            with_local_chat(inner, conv, |chat| {
+                let mut value = chat.messages_json(limit);
+                value["ok"] = json!(true);
+                value["balance"] = chat.balance_json();
+                Ok(value)
+            })
         }
         "media" => {
             let conv = need_str(request, "conv")?;
             let id = need_str(request, "id")?;
-            let dest = need_str(request, "dest")?;
-            let chat = open_chat(inner, conv)?;
-            chat.export_media(id, Path::new(dest))?;
-            Ok(json!({"ok": true, "path": dest}))
+            let dest = need_str(request, "dest")?.to_string();
+            with_local_chat(inner, conv, |chat| {
+                chat.export_media(id, Path::new(&dest))?;
+                Ok(json!({"ok": true, "path": dest}))
+            })
         }
         "rename" => {
-            let mut chat = open_chat(inner, need_str(request, "conv")?)?;
-            chat.set_name(need_str(request, "name")?)?;
-            Ok(json!({"ok": true, "balance": chat.balance_json()}))
+            let conv = need_str(request, "conv")?;
+            let name = need_str(request, "name")?.to_string();
+            with_local_chat(inner, conv, |chat| {
+                chat.set_name(&name)?;
+                Ok(json!({"ok": true, "balance": chat.balance_json()}))
+            })
         }
         "read" => {
-            let mut chat = open_chat(inner, need_str(request, "conv")?)?;
-            chat.mark_read()?;
-            Ok(json!({"ok": true}))
+            let conv = need_str(request, "conv")?;
+            with_local_chat(inner, conv, |chat| {
+                chat.mark_read()?;
+                Ok(json!({"ok": true}))
+            })
         }
         "delete" => {
             let conv = need_str(request, "conv")?;
-            match open_chat(inner, conv) {
+            match take_chat(inner, conv) {
                 Ok(mut chat) => {
-                    chat.mark_closing()?;
+                    let result = chat.mark_closing();
+                    put_chat(inner, conv, chat);
+                    result?;
                     Ok(json!({"ok": true}))
                 }
                 Err(_) => {
@@ -361,16 +404,22 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
         }
         "recall" => {
             let conv = need_str(request, "conv")?;
-            let id = need_str(request, "id")?;
-            let mut chat = open_chat(inner, conv)?;
-            if let Some(digest) = chat.recall_plan(id)? {
-                let (mailbox, token) = chat.outbox_token()?;
-                if !net::withdraw(&inner.agent, &inner.server, &mailbox, &token, &digest)? {
-                    return Err("They already have this note.".into());
+            let id = need_str(request, "id")?.to_string();
+            let agent = inner.agent.clone();
+            let server = inner.server.clone();
+            let mut chat = take_chat(inner, conv)?;
+            let result = (|| {
+                if let Some(digest) = chat.recall_plan(&id)? {
+                    let (mailbox, token) = chat.outbox_token()?;
+                    if !net::withdraw(&agent, &server, &mailbox, &token, &digest)? {
+                        return Err("They already have this note.".into());
+                    }
                 }
-            }
-            chat.recall_commit(id)?;
-            Ok(json!({"ok": true, "balance": chat.balance_json()}))
+                chat.recall_commit(&id)?;
+                Ok(json!({"ok": true, "balance": chat.balance_json()}))
+            })();
+            put_chat(inner, conv, chat);
+            result
         }
         "drop" => {
             let conv = need_str(request, "conv")?;
@@ -379,14 +428,17 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 .and_then(|v| v.as_array())
                 .map(|rows| rows.iter().filter_map(|v| v.as_str().map(str::to_string)).take(40).collect::<Vec<_>>())
                 .unwrap_or_default();
-            let mut chat = open_chat(inner, conv)?;
-            chat.drop_notes(&ids)?;
-            Ok(json!({"ok": true, "balance": chat.balance_json()}))
+            with_local_chat(inner, conv, |chat| {
+                chat.drop_notes(&ids)?;
+                Ok(json!({"ok": true, "balance": chat.balance_json()}))
+            })
         }
         "gift" => {
-            let mut chat = open_chat(inner, need_str(request, "conv")?)?;
-            let sent = chat.gift_block()?;
-            Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
+            let conv = need_str(request, "conv")?;
+            with_local_chat(inner, conv, |chat| {
+                let sent = chat.gift_block()?;
+                Ok(json!({"ok": true, "cost": sent.cost, "balance": chat.balance_json()}))
+            })
         }
         "health" => {
             let ok = net::health(&inner.agent, &inner.server).unwrap_or(false);
@@ -525,9 +577,11 @@ fn drop_leftover_chats(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_chat(inner: &Inner, conv: &str) -> Result<(), String> {
-    if conv.len() != 32 || !conv.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("That chat id is not valid.".into());
+fn delete_chat(inner: &mut Inner, conv: &str) -> Result<(), String> {
+    check_conv(conv)?;
+    if inner.hold.as_deref() == Some(conv) {
+        inner.hold = None;
+        inner.cached = None;
     }
     let dir = inner.root.join("chats").join(conv);
     if dir.is_dir() {
@@ -536,11 +590,48 @@ fn delete_chat(inner: &Inner, conv: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn open_chat(inner: &Inner, conv: &str) -> Result<Chat, String> {
+fn check_conv(conv: &str) -> Result<(), String> {
     if conv.len() != 32 || !conv.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("That chat id is not valid.".into());
     }
+    Ok(())
+}
+
+fn file_modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+fn chat_stamps(root: &Path, conv: &str) -> (Option<SystemTime>, Option<SystemTime>) {
+    let dir = root.join("chats").join(conv);
+    (file_modified(&dir.join("state.bin")), file_modified(&dir.join("pad.bin")))
+}
+
+fn take_chat(inner: &mut Inner, conv: &str) -> Result<Chat, String> {
+    check_conv(conv)?;
+    if inner.hold.as_deref() == Some(conv) {
+        let stamps = chat_stamps(&inner.root, conv);
+        let fresh = inner.cached.as_ref().is_some_and(|held| held.conv == conv && (held.state_modified, held.pad_modified) == stamps);
+        if fresh {
+            return Ok(inner.cached.take().unwrap().chat);
+        }
+        inner.cached = None;
+    }
     Chat::open(&inner.root.join("chats").join(conv), &inner.key)
+}
+
+fn put_chat(inner: &mut Inner, conv: &str, chat: Chat) {
+    if inner.hold.as_deref() != Some(conv) {
+        return;
+    }
+    let (state_modified, pad_modified) = chat_stamps(&inner.root, conv);
+    inner.cached = Some(HeldChat { conv: conv.to_string(), chat, state_modified, pad_modified });
+}
+
+fn with_local_chat<R>(inner: &mut Inner, conv: &str, f: impl FnOnce(&mut Chat) -> Result<R, String>) -> Result<R, String> {
+    let mut chat = take_chat(inner, conv)?;
+    let result = f(&mut chat);
+    put_chat(inner, conv, chat);
+    result
 }
 
 struct ChatGate<'a> {
@@ -550,9 +641,12 @@ struct ChatGate<'a> {
 
 impl net::OpenChat for ChatGate<'_> {
     fn with_chat<R>(&mut self, f: impl FnOnce(&mut Chat) -> Result<R, String>) -> Result<R, String> {
-        let guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
-        let mut chat = open_chat(&guard, self.conv)?;
-        f(&mut chat)
+        let mut guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        let conv = self.conv.to_string();
+        let mut chat = take_chat(&mut guard, &conv)?;
+        let result = f(&mut chat);
+        put_chat(&mut guard, &conv, chat);
+        result
     }
 }
 
@@ -582,8 +676,8 @@ fn sync_one(lock: &Mutex<Inner>, conv: &str, deadline: std::time::Instant) -> Re
     let mut gate = ChatGate { lock, conv };
     let value = net::sync_releasing(&mut gate, &agent, &server, deadline)?;
     if value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        delete_chat(&guard, conv)?;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        delete_chat(&mut guard, conv)?;
     }
     Ok(value)
 }
@@ -656,7 +750,7 @@ fn finish_receive(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     store_produced(inner, recv.finish()?, 1, &peer, &ours)
 }
 
-fn store_produced(inner: &Inner, produced: Produced, role: u8, peer: &str, ours: &str) -> Result<Value, String> {
+fn store_produced(inner: &mut Inner, produced: Produced, role: u8, peer: &str, ours: &str) -> Result<Value, String> {
     match produced {
         Produced::New(pair) => {
             let conv = hex::encode(pair.conv);
@@ -668,10 +762,15 @@ fn store_produced(inner: &Inner, produced: Produced, role: u8, peer: &str, ours:
         }
         Produced::Extension { conv, bytes } => {
             let id = hex::encode(conv);
-            let mut chat = open_chat(inner, &id)?;
-            chat.append_pad(&bytes)?;
-            stamp_names(&mut chat, peer, ours)?;
-            Ok(json!({"ok": true, "conv": id, "added": bytes.len(), "name": chat_title(peer)}))
+            let peer_name = peer.to_string();
+            let our_name = ours.to_string();
+            let added = bytes.len();
+            let title = with_local_chat(inner, &id, |chat| {
+                chat.append_pad(&bytes)?;
+                stamp_names(chat, &peer_name, &our_name)?;
+                Ok(chat_title(&peer_name))
+            })?;
+            Ok(json!({"ok": true, "conv": id, "added": added, "name": title}))
         }
     }
 }
@@ -689,7 +788,8 @@ fn meet_open(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let peer_entropy = entropy32(request, "peer_b64")?;
     let conv = conv_of(request)?;
     if conv != [0u8; 16] {
-        open_chat(inner, &hex::encode(conv))?;
+        let id = hex::encode(conv);
+        with_local_chat(inner, &id, |_| Ok(()))?;
     }
     let free = request.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
     let peer = clean_nick(request.get("peer").and_then(|v| v.as_str()).unwrap_or(""))?;

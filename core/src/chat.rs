@@ -100,6 +100,15 @@ struct State {
     /// The other phone deleted the chat. This copy stays until someone here opens it and leaves.
     #[serde(default)]
     peer_gone: bool,
+    /// The other phone has stamped the mailbox recently enough to accept another copy.
+    #[serde(default)]
+    peer_relay: bool,
+    /// Envelope seqs already saved here, still waiting for the next poll to ack them.
+    #[serde(default)]
+    pending_ack: Vec<u64>,
+    /// Receipt digests already applied here, forgotten on the next poll.
+    #[serde(default)]
+    pending_forget: Vec<String>,
 }
 
 pub struct Chat {
@@ -217,7 +226,9 @@ fn note_status(state: &State, item: &Hist) -> &'static str {
     if !out.on_server && !out.fail.is_empty() {
         return "error";
     }
-    // The send button already sealed it. It stays "sending" until the other phone has it.
+    if out.on_server {
+        return "mailbox";
+    }
     "sending"
 }
 
@@ -294,6 +305,9 @@ impl Chat {
             saw_sent: 0,
             closing: false,
             peer_gone: false,
+            peer_relay: false,
+            pending_ack: Vec::new(),
+            pending_forget: Vec::new(),
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -1166,6 +1180,40 @@ impl Chat {
         Ok(())
     }
 
+    pub fn relay_ready(&self) -> bool {
+        self.state.peer_relay
+    }
+
+    pub fn queued_acks(&self) -> Vec<u64> {
+        self.state.pending_ack.clone()
+    }
+
+    pub fn queued_forgets(&self) -> Vec<String> {
+        self.state.pending_forget.clone()
+    }
+
+    /// One save for the poll cursor, the acks still owed, and the receipts to forget next time.
+    pub fn finish_poll(&mut self, last: u64, acks: &[u64], forgets: &[String], relay: bool) -> Result<(), String> {
+        let changed = last > self.state.last_seq
+            || self.state.pending_ack.as_slice() != acks
+            || self.state.pending_forget.as_slice() != forgets.as_ref()
+            || self.state.peer_relay != relay;
+        if last > self.state.last_seq {
+            self.state.last_seq = last;
+        }
+        if self.state.pending_ack.as_slice() != acks {
+            self.state.pending_ack = acks.to_vec();
+        }
+        if self.state.pending_forget.as_slice() != forgets.as_ref() {
+            self.state.pending_forget = forgets.to_vec();
+        }
+        self.state.peer_relay = relay;
+        if changed {
+            self.save_state()?;
+        }
+        Ok(())
+    }
+
     pub fn export_media(&self, id: &str, dest: &Path) -> Result<(), String> {
         if !self.state.history.iter().any(|item| item.media == id) {
             return Err("That photo is not in this chat.".into());
@@ -1474,7 +1522,7 @@ mod tests {
         let digest = a.state.outbox[0].digest.clone();
         assert_eq!(a.due_uploads(now, false).len(), 1);
         a.mark_on_relay(&id, 1, now + RELAY_SECS).unwrap();
-        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("sending"));
+        assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("mailbox"));
         assert!(a.due_uploads(now + 10, true).is_empty());
         assert!(!a.state.outbox[0].wire.is_empty());
         assert!(a.due_uploads(now + RELAY_SECS, false).is_empty());
