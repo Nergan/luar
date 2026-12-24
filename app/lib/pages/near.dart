@@ -56,7 +56,14 @@ class _NearPageState extends State<NearPage> {
   int gotStream = 0;
   int sentStream = 0;
   DateTime _lastHeal = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _meterAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _ackAt = DateTime.fromMillisecondsSinceEpoch(0);
   final List<(int, Uint8List)> _earlyPad = [];
+  final BytesBuilder _padInbox = BytesBuilder(copy: false);
+  int? _padInboxAt;
+  Timer? _padFlush;
+  Future<void> _padFlushing = Future<void>.value();
+  Future<void> _padChain = Future<void>.value();
   bool committing = false;
   bool saved = false;
   bool opened = false;
@@ -100,6 +107,7 @@ class _NearPageState extends State<NearPage> {
   void dispose() {
     _pulse?.cancel();
     _sizeSend?.cancel();
+    _padFlush?.cancel();
     unawaited(_events.cancel());
     unawaited(link.stop());
     unawaited(widget.session.command({'op': 'cancel'}));
@@ -213,7 +221,7 @@ class _NearPageState extends State<NearPage> {
         if (role == 0 && !sending && got < sentStream) unawaited(_resend(got));
       case HashMsg(:final hash):
         remoteHash = hash;
-        unawaited(_commit());
+        unawaited(_flushPadInbox().then((_) => _commit()));
       case HelloMsg():
         break;
     }
@@ -352,8 +360,9 @@ class _NearPageState extends State<NearPage> {
     final early = List<(int, Uint8List)>.of(_earlyPad);
     _earlyPad.clear();
     for (final piece in early) {
-      await _acceptPad(piece.$1, piece.$2);
+      await _queuePad(piece.$1, piece.$2);
     }
+    await _flushPadInbox();
     if (role == 0) unawaited(_pump());
   }
 
@@ -362,6 +371,7 @@ class _NearPageState extends State<NearPage> {
     sending = true;
     try {
       while (mounted && phase == _Phase.generating) {
+        if (!await _waitForPadWindow()) return;
         final step = await widget.session.command({'op': 'meet_pull'});
         if (!mounted) return;
         if (step['ok'] != true) {
@@ -373,7 +383,7 @@ class _NearPageState extends State<NearPage> {
         sentStream = (step['got'] as num?)?.toInt() ?? sentStream;
         final filled = (step['filled'] as num?)?.toInt() ?? 0;
         final total = (step['total'] as num?)?.toInt() ?? 0;
-        if (mounted) setState(() => meter = total == 0 ? 0 : filled / total);
+        _showMeter(total == 0 ? 0 : filled / total);
         if (data.isNotEmpty) await _sendPiece(offset, data);
         if (step['done'] == true) {
           localHash = base64Decode('${step['hash_b64']}');
@@ -382,6 +392,10 @@ class _NearPageState extends State<NearPage> {
           unawaited(link.send(frame));
           break;
         }
+      }
+    } catch (_) {
+      if (mounted && phase == _Phase.generating) {
+        _stop('The Bluetooth pad transfer stopped.');
       }
     } finally {
       sending = false;
@@ -404,17 +418,84 @@ class _NearPageState extends State<NearPage> {
     var at = 0;
     while (at < data.length && mounted && phase == _Phase.generating) {
       final n = room < data.length - at ? room : data.length - at;
-      await link.send(padFrame(offset + at, data.sublist(at, at + n)));
+      await link.sendPad(padFrame(offset + at, data.sublist(at, at + n)));
       at += n;
     }
   }
 
-  Future<void> _takePad(int offset, Uint8List bytes) async {
+  Future<bool> _waitForPadWindow() async {
+    const window = 32 * 1024;
+    final started = DateTime.now();
+    while (mounted && phase == _Phase.generating && sentStream - gotStream > window) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (DateTime.now().difference(started).inMilliseconds < 800) continue;
+      final reply = await widget.session.command({'op': 'meet_rewind', 'offset': gotStream});
+      if (!mounted || reply['ok'] != true) return false;
+      sentStream = gotStream;
+      _lastHeal = DateTime.now();
+      return true;
+    }
+    return mounted && phase == _Phase.generating;
+  }
+
+  void _showMeter(double value) {
+    if (!mounted) return;
+    final now = DateTime.now();
+    if (value < 1 && now.difference(_meterAt).inMilliseconds < 80) {
+      meter = value;
+      return;
+    }
+    _meterAt = now;
+    setState(() => meter = value);
+  }
+
+  Future<void> _takePad(int offset, Uint8List bytes) {
+    final pending = _padChain.then((_) => _takePadBody(offset, bytes));
+    _padChain = pending.catchError((Object _) {});
+    return pending;
+  }
+
+  Future<void> _takePadBody(int offset, Uint8List bytes) async {
     if (role != 1 || phase != _Phase.generating) return;
     if (!padOpen) {
       _earlyPad.add((offset, Uint8List.fromList(bytes)));
       return;
     }
+    await _queuePad(offset, bytes);
+  }
+
+  Future<void> _queuePad(int offset, Uint8List bytes) async {
+    if (_padInboxAt != null && offset == _padInboxAt! + _padInbox.length) {
+      _padInbox.add(bytes);
+    } else {
+      await _flushPadInbox();
+      _padInboxAt = offset;
+      _padInbox.add(bytes);
+    }
+    if (_padInbox.length >= 16 * 1024) {
+      await _flushPadInbox();
+      return;
+    }
+    _padFlush?.cancel();
+    _padFlush = Timer(const Duration(milliseconds: 20), () {
+      _padFlush = null;
+      unawaited(_flushPadInbox());
+    });
+  }
+
+  Future<void> _flushPadInbox() {
+    final pending = _padFlushing.then((_) => _flushPadInboxBody());
+    _padFlushing = pending.catchError((Object _) {});
+    return pending;
+  }
+
+  Future<void> _flushPadInboxBody() async {
+    _padFlush?.cancel();
+    _padFlush = null;
+    final offset = _padInboxAt;
+    if (offset == null || _padInbox.isEmpty) return;
+    final bytes = _padInbox.takeBytes();
+    _padInboxAt = null;
     await _acceptPad(offset, bytes);
   }
 
@@ -433,15 +514,19 @@ class _NearPageState extends State<NearPage> {
     gotStream = (step['got'] as num?)?.toInt() ?? gotStream;
     final filled = (step['filled'] as num?)?.toInt() ?? 0;
     final total = (step['total'] as num?)?.toInt() ?? 0;
-    setState(() => meter = total == 0 ? 0 : filled / total);
-    unawaited(link.send(padAckFrame(gotStream)));
+    _showMeter(total == 0 ? 0 : filled / total);
+    final now = DateTime.now();
+    if (step['done'] == true || now.difference(_ackAt).inMilliseconds >= 40) {
+      _ackAt = now;
+      unawaited(link.send(padAckFrame(gotStream)));
+    }
     if (step['done'] != true) return;
     localHash = base64Decode('${step['hash_b64']}');
     final frame = hashFrame(localHash!);
     repeat = frame;
     unawaited(link.send(frame));
     _swept = true;
-    setState(() => meter = 1);
+    _showMeter(1);
     await _commit();
   }
 

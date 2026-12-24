@@ -5,6 +5,16 @@ import 'dart:typed_data';
 /// service UUID in one advertising packet.
 const luarMagic = [0x4c, 0x52];
 
+/// Pad bytes that fit in one ATT write after the five-byte frame header.
+/// Android also caps a characteristic value at 512 bytes.
+int padPieceRoom(int mtu) {
+  final att = mtu - 3;
+  final cap = att < 512 ? att : 512;
+  final room = cap - 5;
+  if (room < 8) return 8;
+  return room;
+}
+
 Uint8List luarMark(List<int> session) {
   final out = Uint8List(6);
   out[0] = luarMagic[0];

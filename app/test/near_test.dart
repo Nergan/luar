@@ -95,6 +95,9 @@ void main() {
     expect(pad.offset, 160);
     expect(pad.bytes, piece);
     expect((decodeNear(padAckFrame(320))! as PadAck).got, 320);
+    expect(padPieceRoom(23), 15);
+    expect(padPieceRoom(247), 239);
+    expect(padPieceRoom(517), 507);
     final accept = decodeNear(acceptFrame('Bea', 1048576))! as AcceptMsg;
     expect(accept.nick, 'Bea');
     expect(accept.ceiling, 1048576);

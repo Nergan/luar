@@ -1,9 +1,9 @@
 //! A Bluetooth meeting.
 //!
 //! The phone that asked builds a real pad from the operating system's random
-//! bytes, 256 KB at a time, then hands that pad to the other phone in small
-//! pieces. Nothing is expanded from a short seed. The chat is written only
-//! after the received bytes hash to the same mark.
+//! bytes, 256 KB at a time, then hands that pad to the other phone in pieces
+//! of up to 16 KiB. Nothing is expanded from a short seed. The chat is written
+//! only after the received bytes hash to the same mark.
 
 use crate::ceremony::{pack_extension, pack_secrets, produced_from, room_for, Produced};
 use crate::chat::Pair;
@@ -11,7 +11,7 @@ use crate::proto::SECRETS_LEN;
 use zeroize::Zeroize;
 
 const GEN: usize = 256 * 1024;
-const CHUNK: usize = 160;
+const CHUNK: usize = 16 * 1024;
 
 pub struct NearMeet {
     role: u8,
@@ -332,6 +332,54 @@ mod tests {
         assert_eq!(a.conv, b.conv);
         assert_eq!(a.shower_write, b.shower_write);
         assert_eq!(a.peer_write, b.peer_write);
+    }
+
+    #[test]
+    fn a_ready_pad_is_handed_over_in_large_pieces() {
+        let mut left = NearMeet::open(256 * 1024, 0, b"sensor", [0u8; 16], "", "", 0).unwrap();
+        let mut saw_piece = false;
+        loop {
+            let (_offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                assert!(done);
+                break;
+            }
+            saw_piece = true;
+            assert!(bytes.len() <= CHUNK);
+            if !done {
+                assert!(bytes.len() > 160, "a Bluetooth piece should not stay at the old 160-byte cap");
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(saw_piece);
+    }
+
+    #[test]
+    fn four_megabytes_are_ready_without_expanding_a_seed() {
+        let started = std::time::Instant::now();
+        let mut left = NearMeet::open(4 * 1024 * 1024, 0, b"sensor", [0u8; 16], "", "", 0).unwrap();
+        let mut pieces = 0usize;
+        loop {
+            let (_offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                if done {
+                    break;
+                }
+                continue;
+            }
+            pieces += 1;
+            if done {
+                break;
+            }
+        }
+        assert!(pieces > 0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "building a 4 MB pad took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

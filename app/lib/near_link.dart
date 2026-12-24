@@ -80,6 +80,7 @@ class NearLink {
   Uint8List? _leadFrame;
   bool _closing = false;
   int _mtu = 23;
+  bool _holdingRadio = false;
   bool _started = false;
   bool _arming = false;
   bool _unsupported = false;
@@ -147,6 +148,7 @@ class NearLink {
           await Future<void>.delayed(const Duration(milliseconds: 400));
         }
         await _open(peer);
+        await _holdRadio();
         _leadFrame = helloFrame(nick, ceiling, conv, _node);
         await send(_leadFrame!);
         return;
@@ -165,16 +167,18 @@ class NearLink {
     await _central.connect(peer.peripheral);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     try {
-      final mtu = await _central.requestMTU(peer.peripheral, mtu: 247);
+      final mtu = await _central.requestMTU(peer.peripheral, mtu: 517);
       if (mtu > _mtu) _mtu = mtu;
       if (mtu < 64) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
-        await _central.requestMTU(peer.peripheral, mtu: 247);
+        final again = await _central.requestMTU(peer.peripheral, mtu: 517);
+        if (again > _mtu) _mtu = again;
       }
     } catch (_) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       try {
-        await _central.requestMTU(peer.peripheral, mtu: 247);
+        final again = await _central.requestMTU(peer.peripheral, mtu: 517);
+        if (again > _mtu) _mtu = again;
       } catch (_) {}
     }
     var services = await _central.discoverGATT(peer.peripheral);
@@ -193,6 +197,7 @@ class NearLink {
   Future<void> accept({required String nick, required int ceiling}) async {
     _busy = true;
     _leading = false;
+    await _holdRadio();
     await send(acceptFrame(nick, ceiling));
   }
 
@@ -203,11 +208,7 @@ class NearLink {
     _leadFrame = null;
     _latestSize = null;
     await _dropRemote();
-    if (_started && !_closing) {
-      try {
-        await _scan();
-      } catch (_) {}
-    }
+    await _releaseRadio();
   }
 
   Future<void> decline() async {
@@ -220,11 +221,7 @@ class NearLink {
         await _peripheral.disconnect(guest);
       } catch (_) {}
     }
-    if (_started) {
-      try {
-        await _scan();
-      } catch (_) {}
-    }
+    await _releaseRadio();
   }
 
   Future<void> nudge() async {
@@ -233,14 +230,13 @@ class NearLink {
   }
 
   /// Pad bytes that fit in one write after the five-byte frame header.
-  int get pieceRoom {
-    final room = _mtu - 3 - 5;
-    if (room < 8) return 8;
-    if (room > 160) return 160;
-    return room;
-  }
+  int get pieceRoom => padPieceRoom(_mtu);
 
-  Future<void> send(Uint8List bytes) {
+  Future<void> send(Uint8List bytes) => _enqueue(bytes, fast: false);
+
+  Future<void> sendPad(Uint8List bytes) => _enqueue(bytes, fast: true);
+
+  Future<void> _enqueue(Uint8List bytes, {required bool fast}) {
     if (_closing) return Future<void>.value();
     if (bytes.isNotEmpty && bytes[0] == 4) {
       _latestSize = Uint8List.fromList(bytes);
@@ -250,7 +246,7 @@ class NearLink {
       _queue = pending;
       return pending;
     }
-    final pending = _queue.catchError((Object _) {}).then((_) => _write(bytes));
+    final pending = _queue.catchError((Object _) {}).then((_) => _write(bytes, fast: fast));
     _queue = pending;
     return pending;
   }
@@ -271,22 +267,34 @@ class NearLink {
     }
   }
 
-  Future<void> _write(Uint8List bytes) async {
+  Future<void> _write(Uint8List bytes, {bool fast = false}) async {
     if (_closing) return;
-    try {
-      if (_leading && _remote != null && _remoteChar != null) {
-        await _central.writeCharacteristic(
-          _remote!,
-          _remoteChar!,
-          value: bytes,
-          type: GATTCharacteristicWriteType.withResponse,
-        );
+    Object? last;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        if (_leading && _remote != null && _remoteChar != null) {
+          final type = fast && attempt == 0
+              ? GATTCharacteristicWriteType.withoutResponse
+              : GATTCharacteristicWriteType.withResponse;
+          await _central.writeCharacteristic(
+            _remote!,
+            _remoteChar!,
+            value: bytes,
+            type: type,
+          );
+          return;
+        }
+        if (_guest != null && _local != null) {
+          await _peripheral.notifyCharacteristic(_guest!, _local!, value: bytes);
+          return;
+        }
         return;
+      } catch (error) {
+        last = error;
+        await Future<void>.delayed(Duration(milliseconds: 15 * (attempt + 1)));
       }
-      if (_guest != null && _local != null) {
-        await _peripheral.notifyCharacteristic(_guest!, _local!, value: bytes);
-      }
-    } catch (_) {}
+    }
+    if (fast && last != null) throw last;
   }
 
   Future<void> stop() async {
@@ -329,6 +337,8 @@ class NearLink {
     _busy = false;
     _started = false;
     _arming = false;
+    _holdingRadio = false;
+    _mtu = 23;
     _leadFrame = null;
     _peers.clear();
     _heard = false;
@@ -350,6 +360,14 @@ class NearLink {
       }
     }));
     _subs.add(_central.discovered.listen(_remember));
+    _subs.add(_central.mtuChanged.listen((event) {
+      if (_remote == null || event.peripheral.uuid != _remote!.uuid) return;
+      if (event.mtu > _mtu) _mtu = event.mtu;
+    }));
+    _subs.add(_peripheral.mtuChanged.listen((event) {
+      if (_guest != null && event.central.uuid != _guest!.uuid) return;
+      if (event.mtu > _mtu) _mtu = event.mtu;
+    }));
     _subs.add(_central.characteristicNotified.listen((event) {
       if (_remote == null || event.peripheral.uuid != _remote!.uuid) return;
       final message = decodeNear(event.value);
@@ -377,6 +395,7 @@ class NearLink {
         _leadFrame = null;
         _guest = event.central;
         _stay();
+        unawaited(_holdRadio());
       }
       try {
         await _peripheral.respondWriteRequest(event.request);
@@ -402,7 +421,12 @@ class NearLink {
       _emit(NearPacket(message));
     }));
     _subs.add(_peripheral.connectionStateChanged.listen((event) {
-      if (_closing || _leading || _guest == null) return;
+      if (_closing) return;
+      if (event.state == ConnectionState.connected && _busy && _guest != null && event.central.uuid != _guest!.uuid) {
+        unawaited(_peripheral.disconnect(event.central));
+        return;
+      }
+      if (_leading || _guest == null) return;
       if (event.central.uuid == _guest!.uuid && event.state == ConnectionState.disconnected) _leaveSoon();
     }));
   }
@@ -441,10 +465,37 @@ class NearLink {
     _emit(NearHelloEvent(hello.nick, hello.ceiling, hello.conv));
   }
 
+  Future<void> _holdRadio() async {
+    if (_holdingRadio) return;
+    _holdingRadio = true;
+    try {
+      await _central.stopDiscovery();
+    } catch (_) {}
+    try {
+      await _peripheral.stopAdvertising();
+    } catch (_) {}
+  }
+
+  Future<void> _releaseRadio() async {
+    _holdingRadio = false;
+    _mtu = 23;
+    if (!_started || _closing) return;
+    try {
+      await _publish(_nick);
+    } catch (_) {}
+    try {
+      await _scan();
+    } catch (_) {}
+  }
+
   Future<void> _publish(String nick) async {
     _local = GATTCharacteristic.mutable(
       uuid: luarControl,
-      properties: const [GATTCharacteristicProperty.write, GATTCharacteristicProperty.notify],
+      properties: const [
+        GATTCharacteristicProperty.write,
+        GATTCharacteristicProperty.writeWithoutResponse,
+        GATTCharacteristicProperty.notify,
+      ],
       permissions: const [GATTCharacteristicPermission.read, GATTCharacteristicPermission.write],
       descriptors: const [],
     );
