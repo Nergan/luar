@@ -346,14 +346,34 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
                 net::base64_decode(need_str(request, "body_b64")?)?
             } else if kind == KIND_BUNDLE {
                 let text = request.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                let photos = request
-                    .get("photos_b64")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| "Missing photos.".to_string())?
-                    .iter()
-                    .map(|item| net::base64_decode(item.as_str().unwrap_or("")))
-                    .collect::<Result<Vec<_>, _>>()?;
-                encode_bundle(text, &photos)?
+                let parts = if let Some(items) = request.get("parts").and_then(|v| v.as_array()) {
+                    let mut parts = Vec::new();
+                    for item in items {
+                        let kind_name = item.get("kind").and_then(|v| v.as_str()).unwrap_or("photo");
+                        let kind = part_kind(kind_name).ok_or_else(|| "That attachment type is unknown.".to_string())?;
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let secs = item.get("secs").and_then(|v| v.as_u64()).unwrap_or(0).min(3600) as u16;
+                        let bytes = net::base64_decode(item.get("body_b64").and_then(|v| v.as_str()).unwrap_or(""))?;
+                        parts.push(BundlePart { kind, name, secs, bytes });
+                    }
+                    parts
+                } else {
+                    request
+                        .get("photos_b64")
+                        .and_then(|v| v.as_array())
+                        .ok_or_else(|| "Missing attachments.".to_string())?
+                        .iter()
+                        .map(|item| {
+                            Ok(BundlePart {
+                                kind: PART_PHOTO,
+                                name: String::new(),
+                                secs: 0,
+                                bytes: net::base64_decode(item.as_str().unwrap_or(""))?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                };
+                encode_bundle(text, &parts)?
             } else {
                 need_str(request, "text")?.as_bytes().to_vec()
             };

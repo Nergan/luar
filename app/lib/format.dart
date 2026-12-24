@@ -125,12 +125,43 @@ int _sentenceMarks(String text) {
   return RegExp(r'[.!?]+(?:\s|$)').allMatches(text).length;
 }
 
-int bundleLen(int textLen, List<int> photoLens) {
-  var total = 4 + textLen + 2;
-  for (final len in photoLens) {
-    total += 4 + len;
+/// Cost aside on the stock bar. Short enough to stay on screen, with no edge dots.
+String costAside(int units) => 'costs ${groupedCount(units)}';
+
+class BundlePartLen {
+  const BundlePartLen({required this.kind, required this.nameLen, required this.bytes});
+  final String kind;
+  final int nameLen;
+  final int bytes;
+}
+
+/// Matches the v2 bundle body: magic, text, then typed parts.
+int bundleLen(int textLen, List<BundlePartLen> parts) {
+  var total = 4 + 4 + textLen + 2;
+  for (final part in parts) {
+    total += 1 + 2 + part.nameLen + 2 + 4 + part.bytes;
   }
   return total;
+}
+
+const bundleMaxBytes = 2000000;
+const bundleMaxParts = 10;
+const photoMaxBytes = 1500000;
+
+String whenLabel(int secs) {
+  if (secs <= 0) return '';
+  final at = DateTime.fromMillisecondsSinceEpoch(secs * 1000).toLocal();
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  final hh = at.hour.toString().padLeft(2, '0');
+  final mm = at.minute.toString().padLeft(2, '0');
+  return '${at.day} ${months[at.month - 1]} $hh:$mm';
+}
+
+String clockLabel(int secs) {
+  final safe = secs < 0 ? 0 : secs;
+  final mm = (safe ~/ 60).toString();
+  final ss = (safe % 60).toString().padLeft(2, '0');
+  return '$mm:$ss';
 }
 
 /// How full the bar is. One means this side still has every byte it was given.

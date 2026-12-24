@@ -19,6 +19,22 @@ void main() {
     expect(uiCopy('Keep the phones near each other. Read the name before you accept.'), 'keep the phones near each other. read the name before you accept.');
   });
 
+  test('the cost aside stays short and has no edge dots', () {
+    expect(costAside(90), 'costs 90');
+    expect(costAside(13106), 'costs 13 106');
+    expect(costAside(90).contains('.'), isFalse);
+  });
+
+  test('a mixed bundle length matches the v2 layout', () {
+    expect(
+      bundleLen(5, const [
+        BundlePartLen(kind: 'photo', nameLen: 0, bytes: 3),
+        BundlePartLen(kind: 'file', nameLen: 5, bytes: 2),
+      ]),
+      4 + 4 + 5 + 2 + (1 + 2 + 0 + 2 + 4 + 3) + (1 + 2 + 5 + 2 + 4 + 2),
+    );
+  });
+
   test('byte labels stay readable', () {
     expect(bytesLabel(96), '96 b');
     expect(bytesLabel(128 * 1024), '128 kb');

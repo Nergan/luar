@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:luar/album.dart';
 import 'package:luar/format.dart';
 import 'package:luar/online_dot.dart';
 import 'package:luar/pages/how.dart';
@@ -305,6 +308,47 @@ void main() {
     expect(visible.height, clip.size.height);
     expect(visible.width, closeTo(clip.size.width * 0.4, 1));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an album tile keeps a fixed size for four pictures', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: AlbumMosaic(
+          count: 4,
+          tile: (index) => ColoredBox(color: index.isEven ? lime : ink),
+        ),
+      ),
+    ));
+    expect(tester.getSize(find.byType(AlbumMosaic)), const Size(248, 248));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the remove mark keeps a thin outline and a stable hit size', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: RemoveMark(onPressed: () {})),
+    ));
+    expect(tester.getSize(find.byType(RemoveMark)), const Size(28, 28));
+    expect(find.byIcon(Icons.close), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the viewer shows who and when, and a tap hides those labels', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('luar-viewer');
+    final file = File('${dir.path}/shot.jpg')..writeAsBytesSync(List<int>.filled(32, 1));
+    addTearDown(() => dir.deleteSync(recursive: true));
+    await tester.pumpWidget(MaterialApp(
+      home: MediaViewer(files: [file], kinds: const ['photo'], start: 0, who: 'Ada', when: '24 dec 16:06'),
+    ));
+    expect(find.text('Ada'), findsOneWidget);
+    expect(find.text('24 dec 16:06'), findsOneWidget);
+    await tester.tap(find.byType(MediaViewer));
+    await tester.pump();
+    final hidden = tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
+    expect(hidden.opacity, 0);
+    await tester.tap(find.byType(MediaViewer));
+    await tester.pump();
+    final shown = tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
+    expect(shown.opacity, 1);
   });
 }
 

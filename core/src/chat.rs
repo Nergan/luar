@@ -31,6 +31,8 @@ struct Hist {
     media: String,
     #[serde(default)]
     photos: Vec<String>,
+    #[serde(default)]
+    parts: Vec<PartMeta>,
     at: u64,
     cost: u32,
     sent_after: u64,
@@ -44,6 +46,8 @@ struct Outgoing {
     media: String,
     #[serde(default)]
     photos: Vec<String>,
+    #[serde(default)]
+    parts: Vec<PartMeta>,
     wire: Vec<u8>,
     on_server: bool,
     seq: u64,
@@ -58,6 +62,16 @@ struct Outgoing {
     /// Why the last upload failed. Empty while the note is still a draft or already accepted.
     #[serde(default)]
     fail: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PartMeta {
+    id: String,
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    secs: u16,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -343,7 +357,7 @@ impl Chat {
         let shown = state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
         let preview = match shown {
             Some(item) if item.kind == KIND_IMAGE || item.kind == KIND_BUNDLE => {
-                if item.text.is_empty() { "photo".to_string() } else { item.text.clone() }
+                bundle_preview(&item.text, &item.parts, item.kind)
             }
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
             Some(item) => item.text.clone(),
@@ -582,7 +596,7 @@ impl Chat {
             "left": mine,
             "media_left": media_left,
             "error": if ok { "" } else if kind == KIND_IMAGE || kind == KIND_BUNDLE {
-                "not enough luarzinho for these photos. send smaller ones, or meet again and add more."
+                "not enough luarzinho for these attachments. send smaller ones, or meet again and add more."
             } else {
                 "not enough luarzinho for this note. meet again and add more."
             }
@@ -698,7 +712,7 @@ impl Chat {
     }
 
     fn deliver(&mut self, kind: u8, body: &[u8]) -> Result<Sent, String> {
-        if kind_limit(kind) == 0 || body.len() > kind_limit(kind) {
+        if kind_limit(kind) == 0 || body.len() > kind_limit(kind) || !mail_fits_body(body.len()) {
             return Err("This note is too large for one send.".into());
         }
         if kind != KIND_IMAGE && kind != KIND_BUNDLE && std::str::from_utf8(body).is_err() {
@@ -722,21 +736,15 @@ impl Chat {
         self.commit_and_zero(&ranges);
         let sent_after = self.state.sent_bytes;
         let id_hex = hex_id(&id);
-        let (text, media, photos) = if kind == KIND_IMAGE {
+        let (text, media, photos, parts) = if kind == KIND_IMAGE {
             let media = id_hex.clone();
             disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, body)?)?;
-            (String::new(), media, Vec::new())
+            (String::new(), media, Vec::new(), Vec::new())
         } else if kind == KIND_BUNDLE {
-            let (text, parts) = decode_bundle(body)?;
-            let mut photos = Vec::new();
-            for (index, photo) in parts.iter().enumerate() {
-                let media = format!("{id_hex}-{index}");
-                disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, photo)?)?;
-                photos.push(media);
-            }
-            (text, String::new(), photos)
+            let (text, photos, parts) = self.store_bundle(&id_hex, body)?;
+            (text, String::new(), photos, parts)
         } else {
-            (String::from_utf8(body.to_vec()).unwrap_or_default(), String::new(), Vec::new())
+            (String::from_utf8(body.to_vec()).unwrap_or_default(), String::new(), Vec::new(), Vec::new())
         };
         self.state.outbox.push(Outgoing {
             id: id_hex.clone(),
@@ -744,6 +752,7 @@ impl Chat {
             text: text.clone(),
             media: media.clone(),
             photos: photos.clone(),
+            parts: parts.clone(),
             wire: wire.clone(),
             on_server: false,
             seq: 0,
@@ -761,6 +770,7 @@ impl Chat {
             text,
             media,
             photos,
+            parts,
             at: now_secs(),
             cost,
             sent_after,
@@ -851,23 +861,17 @@ impl Chat {
         self.state.got_peer += opened.ranges.iter().map(|range| range.len as u64).sum::<u64>();
         let id_hex = hex_id(&opened.id);
         let hidden = self.state.tomb.iter().any(|item| item == &id_hex) || self.state.history.iter().any(|item| item.id == id_hex);
-        let (text, media, photos) = if hidden {
-            (String::new(), String::new(), Vec::new())
+        let (text, media, photos, parts) = if hidden {
+            (String::new(), String::new(), Vec::new(), Vec::new())
         } else if opened.kind == KIND_IMAGE {
             disk::write_atomic(
                 &self.dir.join("media").join(format!("{id_hex}.bin")),
                 &disk::seal(&self.key, &opened.body)?,
             )?;
-            (String::new(), id_hex.clone(), Vec::new())
+            (String::new(), id_hex.clone(), Vec::new(), Vec::new())
         } else if opened.kind == KIND_BUNDLE {
-            let (text, parts) = decode_bundle(&opened.body)?;
-            let mut photos = Vec::new();
-            for (index, photo) in parts.iter().enumerate() {
-                let media = format!("{id_hex}-{index}");
-                disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, photo)?)?;
-                photos.push(media);
-            }
-            (text, String::new(), photos)
+            let (text, photos, parts) = self.store_bundle(&id_hex, &opened.body)?;
+            (text, String::new(), photos, parts)
         } else {
             let text = String::from_utf8(opened.body.clone()).unwrap_or_default();
             if text.starts_with("gift:") {
@@ -883,7 +887,7 @@ impl Chat {
             if text == "need-gift" {
                 self.state.gift_nudge = true;
             }
-            (text, String::new(), Vec::new())
+            (text, String::new(), Vec::new(), Vec::new())
         };
         if !hidden {
             let drop_ids = text.strip_prefix("drop:").map(|list| {
@@ -899,6 +903,7 @@ impl Chat {
                 text,
                 media,
                 photos,
+                parts,
                 at: now_secs(),
                 cost: opened.ranges.iter().map(|range| range.len).sum(),
                 sent_after: 0,
@@ -1005,12 +1010,7 @@ impl Chat {
                 let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", item.media)))?;
                 disk::open_sealed(&self.key, &packed)?
             } else if item.kind == KIND_BUNDLE {
-                let mut photos = Vec::new();
-                for media in &item.photos {
-                    let packed = disk::read_file(&self.dir.join("media").join(format!("{media}.bin")))?;
-                    photos.push(disk::open_sealed(&self.key, &packed)?);
-                }
-                encode_bundle(&item.text, &photos)?
+                self.bundle_body(&item)?
             } else {
                 item.text.into_bytes()
             };
@@ -1106,7 +1106,7 @@ impl Chat {
         if path.is_file() {
             let _ = std::fs::remove_file(&path);
         }
-        for index in 0..BUNDLE_MAX_PHOTOS {
+        for index in 0..BUNDLE_MAX_PARTS {
             let extra = self.dir.join("media").join(format!("{id}-{index}.bin"));
             if extra.is_file() {
                 let _ = std::fs::remove_file(&extra);
@@ -1326,9 +1326,57 @@ impl Chat {
         Ok(())
     }
 
+    fn store_bundle(&self, id_hex: &str, body: &[u8]) -> Result<(String, Vec<String>, Vec<PartMeta>), String> {
+        let (text, decoded) = decode_bundle(body)?;
+        let mut photos = Vec::new();
+        let mut parts = Vec::new();
+        for (index, part) in decoded.iter().enumerate() {
+            let media = format!("{id_hex}-{index}");
+            disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, &part.bytes)?)?;
+            if part.kind == PART_PHOTO {
+                photos.push(media.clone());
+            }
+            parts.push(PartMeta {
+                id: media,
+                kind: part_name(part.kind).to_string(),
+                name: part.name.clone(),
+                secs: part.secs,
+            });
+        }
+        Ok((text, photos, parts))
+    }
+
+    fn bundle_body(&self, item: &Outgoing) -> Result<Vec<u8>, String> {
+        let mut parts = Vec::new();
+        if !item.parts.is_empty() {
+            for part in &item.parts {
+                let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", part.id)))?;
+                parts.push(BundlePart {
+                    kind: part_kind(&part.kind).ok_or_else(|| "That attachment type is unknown.".to_string())?,
+                    name: part.name.clone(),
+                    secs: part.secs,
+                    bytes: disk::open_sealed(&self.key, &packed)?,
+                });
+            }
+        } else {
+            for media in &item.photos {
+                let packed = disk::read_file(&self.dir.join("media").join(format!("{media}.bin")))?;
+                parts.push(BundlePart {
+                    kind: PART_PHOTO,
+                    name: String::new(),
+                    secs: 0,
+                    bytes: disk::open_sealed(&self.key, &packed)?,
+                });
+            }
+        }
+        encode_bundle(&item.text, &parts)
+    }
+
     pub fn export_media(&self, id: &str, dest: &Path) -> Result<(), String> {
-        if !self.state.history.iter().any(|item| item.media == id || item.photos.iter().any(|photo| photo == id)) {
-            return Err("That photo is not in this chat.".into());
+        if !self.state.history.iter().any(|item| {
+            item.media == id || item.photos.iter().any(|photo| photo == id) || item.parts.iter().any(|part| part.id == id)
+        }) {
+            return Err("That attachment is not in this chat.".into());
         }
         let packed = disk::read_file(&self.dir.join("media").join(format!("{id}.bin")))?;
         let jpeg = disk::open_sealed(&self.key, &packed)?;
@@ -1372,7 +1420,7 @@ impl Chat {
         let shown = self.state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
         let preview = match shown {
             Some(item) if item.kind == KIND_IMAGE || item.kind == KIND_BUNDLE => {
-                if item.text.is_empty() { "photo".to_string() } else { item.text.clone() }
+                bundle_preview(&item.text, &item.parts, item.kind)
             }
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
             Some(item) => item.text.clone(),
@@ -1403,6 +1451,7 @@ impl Chat {
             "text": item.text,
             "media": item.media,
             "photos": item.photos,
+            "parts": row_parts(item),
             "at": item.at,
             "cost": item.cost,
             "status": status,
@@ -1432,6 +1481,33 @@ impl Drop for Chat {
         self.key.zeroize();
         self.pad.zeroize();
     }
+}
+
+fn bundle_preview(text: &str, parts: &[PartMeta], kind: u8) -> String {
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    if kind == KIND_IMAGE {
+        return "photo".into();
+    }
+    match parts.first().map(|part| part.kind.as_str()) {
+        Some("video") => "video".into(),
+        Some("voice") => "voice".into(),
+        Some("circle") => "circle".into(),
+        Some("file") => "file".into(),
+        _ => "photo".into(),
+    }
+}
+
+fn row_parts(item: &Hist) -> Vec<serde_json::Value> {
+    if !item.parts.is_empty() {
+        return item
+            .parts
+            .iter()
+            .map(|part| json!({"id": part.id, "kind": part.kind, "name": part.name, "secs": part.secs}))
+            .collect();
+    }
+    item.photos.iter().map(|id| json!({"id": id, "kind": "photo", "name": "", "secs": 0})).collect()
 }
 
 fn kind_name(kind: u8) -> &'static str {
@@ -1807,14 +1883,50 @@ mod tests {
     fn a_bundle_arrives_as_one_note_with_photos_in_order() {
         let root = scratch();
         let (mut a, mut b) = pair_chats(&root, 256 * 1024);
-        let body = encode_bundle("hello", &[vec![1, 2, 3], vec![9, 8, 7]]).unwrap();
+        let body = encode_bundle(
+            "hello",
+            &[
+                BundlePart { kind: PART_PHOTO, name: String::new(), secs: 0, bytes: vec![1, 2, 3] },
+                BundlePart { kind: PART_PHOTO, name: String::new(), secs: 0, bytes: vec![9, 8, 7] },
+            ],
+        )
+        .unwrap();
         let sent = a.send(KIND_BUNDLE, &body).unwrap();
         assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
         let row = &b.messages_json(5)["messages"][0];
         assert_eq!(row["kind"].as_str(), Some("bundle"));
         assert_eq!(row["text"].as_str(), Some("hello"));
         assert_eq!(row["photos"].as_array().unwrap().len(), 2);
+        assert_eq!(row["parts"].as_array().unwrap().len(), 2);
         assert_eq!(a.balance_json()["left"].as_u64(), b.balance_json()["left"].as_u64());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_attachments_arrive_as_one_note() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let body = encode_bundle(
+            "together",
+            &[
+                BundlePart { kind: PART_PHOTO, name: String::new(), secs: 0, bytes: vec![1] },
+                BundlePart { kind: PART_VOICE, name: String::new(), secs: 2, bytes: vec![2, 2] },
+                BundlePart { kind: PART_FILE, name: "a.txt".into(), secs: 0, bytes: vec![3] },
+            ],
+        )
+        .unwrap();
+        let sent = a.send(KIND_BUNDLE, &body).unwrap();
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        let row = &b.messages_json(5)["messages"][0];
+        assert_eq!(row["kind"].as_str(), Some("bundle"));
+        assert_eq!(row["text"].as_str(), Some("together"));
+        let parts = row["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["kind"].as_str(), Some("photo"));
+        assert_eq!(parts[1]["kind"].as_str(), Some("voice"));
+        assert_eq!(parts[2]["kind"].as_str(), Some("file"));
+        assert_eq!(parts[2]["name"].as_str(), Some("a.txt"));
+        assert_eq!(b.messages_json(5)["messages"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

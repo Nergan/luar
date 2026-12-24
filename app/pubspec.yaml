@@ -1,7 +1,7 @@
 name: luar
 description: Keys that never touch the internet.
 publish_to: "none"
-version: 0.1.24+25
+version: 0.1.25+26
 
 environment:
   sdk: ">=3.12.0 <4.0.0"
@@ -17,12 +17,18 @@ dependencies:
   flutter_secure_storage: ^9.2.4
   http: ^1.2.2
   image_picker: ^1.1.2
+  record: ^7.2.0
+  video_player: ^2.10.0
+  video_compress_next: ^0.1.2
+  audioplayers: ^6.5.1
+  open_filex: 4.7.0
   package_info_plus: ^8.1.2
   path: ^1.9.1
   path_provider: ^2.1.5
   permission_handler: ^11.3.1
   sensors_plus: ^6.1.1
   bluetooth_low_energy: ^6.2.1
+  file_selector: ^1.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
