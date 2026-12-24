@@ -131,6 +131,12 @@ struct State {
     /// Open finishes the skip before any new note can reuse those bytes.
     #[serde(default)]
     skip_until: u64,
+    /// When this phone first wrote the chat. Zero on chats saved before this field.
+    #[serde(default)]
+    born: u64,
+    /// The other phone's nick from the meeting or a later rename. The chat title can differ.
+    #[serde(default)]
+    peer: String,
 }
 
 pub struct Chat {
@@ -344,6 +350,8 @@ impl Chat {
             pending_ack: Vec::new(),
             pending_forget: Vec::new(),
             skip_until: 0,
+            born: now_secs(),
+            peer: String::new(),
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -375,11 +383,13 @@ impl Chat {
         Ok(json!({
             "conv": state.conv,
             "name": state.name,
+            "peer": if state.peer.is_empty() { state.name.clone() } else { state.peer.clone() },
             "preview": preview,
             "preview_status": preview_status(&state),
             "preview_cost": preview_cost(&state),
             "closing": state.closing,
             "peer_gone": state.peer_gone,
+            "born": chat_born(&state),
             "left": left,
             "send_left": mine,
             "cap": cap,
@@ -501,6 +511,15 @@ impl Chat {
             return Err("Use a name of 1 to 40 characters.".into());
         }
         self.state.name = trimmed;
+        self.save_state()
+    }
+
+    pub fn set_peer(&mut self, name: &str) -> Result<(), String> {
+        let trimmed = clean_nick(name)?;
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        self.state.peer = trimmed;
         self.save_state()
     }
 
@@ -880,7 +899,8 @@ impl Chat {
             if let Some(raw) = text.strip_prefix("nick:") {
                 if let Ok(name) = clean_nick(raw) {
                     if !name.is_empty() {
-                        self.state.name = name;
+                        self.state.name = name.clone();
+                        self.state.peer = name;
                     }
                 }
             }
@@ -1407,13 +1427,19 @@ impl Chat {
             "garbage": self.state.garbage,
             "gift_nudge": self.state.gift_nudge,
             "name": self.state.name,
+            "peer": if self.state.peer.is_empty() { self.state.name.clone() } else { self.state.peer.clone() },
             "conv": self.state.conv,
             "role": if self.state.role == 0 { "shower" } else { "receiver" },
             "unread": self.state.history.len().saturating_sub(self.state.read_upto),
             "peer_online": self.state.peer_online,
             "closing": self.state.closing,
             "peer_gone": self.state.peer_gone,
+            "born": self.born(),
         })
+    }
+
+    pub fn born(&self) -> u64 {
+        chat_born(&self.state)
     }
 
     pub fn summary_json(&self) -> serde_json::Value {
@@ -1436,10 +1462,208 @@ impl Chat {
     }
 
     pub fn messages_json(&self, limit: usize) -> serde_json::Value {
-        let limit = limit.clamp(1, 50);
-        let start = self.state.history.len().saturating_sub(limit);
-        let rows: Vec<_> = self.state.history[start..].iter().map(|item| self.row(item)).collect();
-        json!({"messages": rows, "total": self.state.history.len()})
+        self.messages_around(limit, "")
+    }
+
+    /// A window of history. `around` keeps that note inside the window so a search can jump to it.
+    pub fn messages_around(&self, limit: usize, around: &str) -> serde_json::Value {
+        let limit = limit.clamp(1, 400);
+        let len = self.state.history.len();
+        let mut end = len;
+        let mut start = len.saturating_sub(limit);
+        if !around.is_empty() {
+            if let Some(index) = self.state.history.iter().position(|item| item.id == around) {
+                if index < start {
+                    start = index.saturating_sub(limit / 4);
+                    end = (start + limit).min(len);
+                    if end - start < limit {
+                        start = end.saturating_sub(limit);
+                    }
+                }
+            }
+        }
+        let rows: Vec<_> = self.state.history[start..end].iter().map(|item| self.row(item)).collect();
+        json!({"messages": rows, "total": len, "start": start})
+    }
+
+    /// Text and attachment hits in this chat. Scans history once, newest first, and stops at `limit`.
+    pub fn search_json(&self, query: &str, kind: &str, limit: usize) -> serde_json::Value {
+        let limit = limit.clamp(1, 80);
+        let needle = query.trim().to_lowercase();
+        let mut hits = Vec::new();
+        for item in self.state.history.iter().rev() {
+            if item.kind == KIND_SERVICE {
+                continue;
+            }
+            if !kind.is_empty() && kind != "all" && !self.item_has_kind(item, kind) {
+                continue;
+            }
+            if !needle.is_empty() && !self.item_matches(item, &needle) {
+                continue;
+            }
+            if needle.is_empty() && (kind.is_empty() || kind == "all") && item.text.is_empty() && item.parts.is_empty() && item.photos.is_empty() {
+                continue;
+            }
+            hits.push(self.row(item));
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        json!({"hits": hits, "born": self.born()})
+    }
+
+    /// Notes whose local time falls in `[from, to]`, newest first.
+    pub fn search_when(&self, from: u64, to: u64, limit: usize) -> serde_json::Value {
+        let limit = limit.clamp(1, 80);
+        let mut hits = Vec::new();
+        for item in self.state.history.iter().rev() {
+            if item.kind == KIND_SERVICE {
+                continue;
+            }
+            if item.at < from || item.at > to {
+                continue;
+            }
+            hits.push(self.row(item));
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        json!({"hits": hits, "born": self.born()})
+    }
+
+    pub fn attachments_json(&self, kind: &str, limit: usize) -> serde_json::Value {
+        let limit = limit.clamp(1, 120);
+        let mut rows = Vec::new();
+        for item in self.state.history.iter().rev() {
+            if item.kind == KIND_SERVICE {
+                continue;
+            }
+            for part in row_parts(item) {
+                let part_kind = part.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                if !kind.is_empty() && kind != "all" && part_kind != kind {
+                    continue;
+                }
+                rows.push(json!({
+                    "message": item.id,
+                    "at": item.at,
+                    "part": part,
+                }));
+                if rows.len() >= limit {
+                    return json!({"items": rows});
+                }
+            }
+        }
+        json!({"items": rows})
+    }
+
+    /// One stored note, with attachment bytes, for a forward or a download.
+    pub fn piece_json(&self, id: &str, flat: bool) -> Result<serde_json::Value, String> {
+        let item = self.state.history.iter().find(|item| item.id == id).ok_or_else(|| "That note is not in this chat.".to_string())?;
+        if item.kind == KIND_SERVICE {
+            return Err("That note cannot be forwarded.".into());
+        }
+        let mut notes = Vec::new();
+        self.collect_piece(item, flat, 0, &mut notes)?;
+        Ok(json!({"ok": true, "notes": notes}))
+    }
+
+    fn collect_piece(&self, item: &Hist, flat: bool, depth: u8, notes: &mut Vec<serde_json::Value>) -> Result<(), String> {
+        if depth > 4 {
+            return Err("That forward is nested too deeply.".into());
+        }
+        if item.kind == KIND_TEXT || item.kind == KIND_STICKER || item.kind == KIND_REACTION {
+            notes.push(json!({"kind": "text", "text": item.text, "parts": []}));
+            return Ok(());
+        }
+        let mut parts = Vec::new();
+        let mut nested_text = item.text.clone();
+        for part in &item.parts {
+            if part.kind == "forward" {
+                let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", part.id)))?;
+                let bytes = disk::open_sealed(&self.key, &packed)?;
+                let (inner_text, inner) = decode_forward(&bytes, 1)?;
+                if flat {
+                    if !inner_text.is_empty() {
+                        if !nested_text.is_empty() {
+                            nested_text.push('\n');
+                        }
+                        nested_text.push_str(&inner_text);
+                    }
+                    for note in inner {
+                        if note.kind == KIND_TEXT {
+                            let text = String::from_utf8(note.body).unwrap_or_default();
+                            notes.push(json!({"kind": "text", "text": text, "parts": []}));
+                        } else {
+                            let (text, decoded) = decode_bundle(&note.body)?;
+                            let mut flat_parts = Vec::new();
+                            for piece in decoded {
+                                if piece.kind == PART_FORWARD {
+                                    let (more, more_notes) = decode_forward(&piece.bytes, 2)?;
+                                    if !more.is_empty() {
+                                        notes.push(json!({"kind": "text", "text": more, "parts": []}));
+                                    }
+                                    for nested in more_notes {
+                                        if nested.kind == KIND_TEXT {
+                                            notes.push(json!({"kind": "text", "text": String::from_utf8(nested.body).unwrap_or_default(), "parts": []}));
+                                        } else {
+                                            let (nested_text, nested_parts) = decode_bundle(&nested.body)?;
+                                            notes.push(json!({
+                                                "kind": "bundle",
+                                                "text": nested_text,
+                                                "parts": nested_parts.iter().filter(|part| part.kind != PART_FORWARD).map(part_json).collect::<Vec<_>>(),
+                                            }));
+                                        }
+                                    }
+                                } else {
+                                    flat_parts.push(part_json(&piece));
+                                }
+                            }
+                            notes.push(json!({"kind": "bundle", "text": text, "parts": flat_parts}));
+                        }
+                    }
+                    continue;
+                }
+                parts.push(json!({
+                    "kind": "forward",
+                    "name": "",
+                    "secs": 0,
+                    "body_b64": crate::net::base64_encode(&bytes),
+                    "text": inner_text,
+                }));
+                continue;
+            }
+            let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", part.id)))?;
+            let bytes = disk::open_sealed(&self.key, &packed)?;
+            parts.push(json!({
+                "kind": part.kind,
+                "name": part.name,
+                "secs": part.secs,
+                "body_b64": crate::net::base64_encode(&bytes),
+            }));
+        }
+        if item.parts.is_empty() {
+            for photo in &item.photos {
+                let packed = disk::read_file(&self.dir.join("media").join(format!("{photo}.bin")))?;
+                let bytes = disk::open_sealed(&self.key, &packed)?;
+                parts.push(json!({"kind": "photo", "name": "", "secs": 0, "body_b64": crate::net::base64_encode(&bytes)}));
+            }
+        }
+        notes.push(json!({"kind": if parts.is_empty() { "text" } else { "bundle" }, "text": nested_text, "parts": parts}));
+        Ok(())
+    }
+
+    fn item_has_kind(&self, item: &Hist, kind: &str) -> bool {
+        if kind == "text" {
+            return !item.text.is_empty() || item.kind == KIND_TEXT;
+        }
+        row_parts(item).iter().any(|part| part.get("kind").and_then(|v| v.as_str()) == Some(kind))
+    }
+
+    fn item_matches(&self, item: &Hist, needle: &str) -> bool {
+        if item.text.to_lowercase().contains(needle) {
+            return true;
+        }
+        item.parts.iter().any(|part| part.name.to_lowercase().contains(needle))
     }
 
     fn row(&self, item: &Hist) -> serde_json::Value {
@@ -1495,8 +1719,26 @@ fn bundle_preview(text: &str, parts: &[PartMeta], kind: u8) -> String {
         Some("voice") => "voice".into(),
         Some("circle") => "circle".into(),
         Some("file") => "file".into(),
+        Some("audio") => "audio".into(),
+        Some("forward") => "forward".into(),
         _ => "photo".into(),
     }
+}
+
+fn chat_born(state: &State) -> u64 {
+    if state.born > 0 {
+        return state.born;
+    }
+    state.history.first().map(|item| item.at).unwrap_or(0)
+}
+
+fn part_json(part: &BundlePart) -> serde_json::Value {
+    json!({
+        "kind": part_name(part.kind),
+        "name": part.name,
+        "secs": part.secs,
+        "body_b64": crate::net::base64_encode(&part.bytes),
+    })
 }
 
 fn row_parts(item: &Hist) -> Vec<serde_json::Value> {

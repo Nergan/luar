@@ -108,17 +108,42 @@ class BalanceBar extends StatelessWidget {
                   ),
           ),
           const SizedBox(height: 4),
-          Row(
-            children: [
-              Expanded(child: Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]))),
-              if (aside != null && aside!.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Flexible(child: Text(aside!, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]))),
-              ],
-            ],
+          Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+          SizedBox(
+            height: 18,
+            child: aside == null || aside!.isEmpty
+                ? null
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: _CostMark(text: aside!),
+                  ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CostMark extends StatelessWidget {
+  const _CostMark({required this.text});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    const style = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]);
+    return Stack(
+      children: [
+        Text(
+          text,
+          style: style.copyWith(
+            foreground: Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 3
+              ..color = lime,
+          ),
+        ),
+        Text(text, style: style.copyWith(color: ink)),
+      ],
     );
   }
 }

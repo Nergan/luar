@@ -35,6 +35,25 @@ void main() {
     );
   });
 
+  test('a typed date stays inside the chat and rejects a future day', () {
+    final span = parseWhen('24.12.26 18:42');
+    expect(span, isNotNull);
+    expect(span!.to, span.from + 59);
+    final day = parseWhen('24.12.26');
+    expect(day, isNotNull);
+    expect(day!.to - day.from, 23 * 3600 + 59 * 60 + 59);
+    expect(parseWhen('32.01.26'), isNull);
+    expect(parseWhen('tomorrow'), isNull);
+    final born = DateTime(2026, 12, 1).millisecondsSinceEpoch ~/ 1000;
+    final now = DateTime(2026, 12, 24, 18, 0).millisecondsSinceEpoch ~/ 1000;
+    expect(whenProblem(parseWhen('25.12.26')!, born: born, now: now), 'That time has not happened yet.');
+    expect(whenProblem(parseWhen('30.11.26')!, born: born, now: now), 'That time is older than this chat.');
+    expect(whenProblem(parseWhen('24.12.26 17:00')!, born: born, now: now), isNull);
+    expect(looksLikeAudio('song.MP3'), isTrue);
+    expect(looksLikeAudio('notes.pdf'), isFalse);
+    expect(noteTime(0), '');
+  });
+
   test('byte labels stay readable', () {
     expect(bytesLabel(96), '96 b');
     expect(bytesLabel(128 * 1024), '128 kb');

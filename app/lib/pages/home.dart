@@ -25,7 +25,10 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _nick = TextEditingController();
+  final _search = TextEditingController();
   List<Map<String, dynamic>> chats = [];
+  List<Map<String, dynamic>> found = [];
+  String query = '';
   bool listed = false;
   final leaving = <String>{};
   ReleaseUpdate? update;
@@ -65,6 +68,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _nickTimer?.cancel();
     _updateTimer?.cancel();
     _nick.dispose();
+    _search.dispose();
     super.dispose();
   }
 
@@ -198,6 +202,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted) setState(() => leaving.remove(conv));
   }
 
+  List<Map<String, dynamic>> get _visibleChats {
+    final needle = query.trim().toLowerCase();
+    if (needle.isEmpty) return chats;
+    return chats.where((chat) => '${chat['name'] ?? ''}'.toLowerCase().contains(needle) || '${chat['peer'] ?? ''}'.toLowerCase().contains(needle)).toList();
+  }
+
+  Future<void> _onSearch(String value) async {
+    setState(() => query = value);
+    final needle = value.trim();
+    if (needle.length < 2) {
+      setState(() => found = []);
+      return;
+    }
+    final reply = await widget.session.command({'op': 'find', 'query': needle});
+    if (!mounted || _search.text.trim() != needle) return;
+    final raw = reply['hits'];
+    setState(() {
+      found = raw is List ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList() : [];
+    });
+  }
+
   Future<void> _meet() async {
     if (ceiling < meetingPair) {
       setState(() => error = uiCopy('Free some space. luar needs at least 256 kb plus a little left over.'));
@@ -248,6 +273,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              controller: _search,
+              decoration: InputDecoration(hintText: uiCopy('Search chats or notes')),
+              onChanged: _onSearch,
+            ),
+          ),
           Expanded(
             child: RefreshIndicator(
               color: lime,
@@ -269,9 +302,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 : ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.only(bottom: 88),
-                    itemCount: chats.length,
+                    itemCount: _visibleChats.length + found.length,
                     itemBuilder: (context, index) {
-                      final chat = chats[index];
+                      if (index >= _visibleChats.length) {
+                        final hit = found[index - _visibleChats.length];
+                        return ListTile(
+                          title: Text('${hit['text'] ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                          subtitle: Text('${hit['name'] ?? ''} · ${whenLabel((hit['at'] as num?)?.toInt() ?? 0)}'),
+                          onTap: () async {
+                            await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${hit['conv']}', name: '${hit['name'] ?? ''}', jump: '${hit['id'] ?? ''}')));
+                            await _reload();
+                          },
+                        );
+                      }
+                      final chat = _visibleChats[index];
                       final name = '${chat['name']}';
                       final gone = chat['peer_gone'] == true;
                       final preview = gone ? uiCopy('The other phone deleted this chat.') : '${chat['preview']}';

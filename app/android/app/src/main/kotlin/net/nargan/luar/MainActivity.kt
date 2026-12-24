@@ -4,18 +4,30 @@ import android.app.ActivityManager
 import android.bluetooth.BluetoothManager
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.max
 
 class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -28,6 +40,7 @@ class MainActivity : FlutterActivity() {
         if (previous != null && previous !== this && !previous.isFinishing && !previous.isChangingConfigurations) {
             previous.finishAndRemoveTask()
         }
+        closeOlderCopies()
     }
 
     override fun onResume() {
@@ -43,9 +56,8 @@ class MainActivity : FlutterActivity() {
     // A second process does not share [live]. Keep the newest task that still
     // has an activity, and let the older one close itself.
     private fun closeOlderCopies() {
-        if (Build.VERSION.SDK_INT < 29) return
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-        val tasks = manager.appTasks.filter { it.taskInfo.numActivities > 0 }
+        val tasks = manager.appTasks
         if (tasks.size <= 1) return
         var newest = taskId
         for (task in tasks) {
@@ -63,6 +75,61 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "net.nargan.luar/media")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "peaks" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        val buckets = call.argument<Int>("buckets") ?: 48
+                        Thread {
+                            try {
+                                val peaks = audioPeaks(path, buckets.coerceIn(8, 96))
+                                runOnUiThread { result.success(peaks) }
+                            } catch (error: Exception) {
+                                runOnUiThread { result.error("peaks", "The sound could not be read.", error.message) }
+                            }
+                        }.start()
+                    }
+                    "duration" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        Thread {
+                            try {
+                                val ms = audioDuration(path)
+                                runOnUiThread { result.success(ms) }
+                            } catch (error: Exception) {
+                                runOnUiThread { result.error("duration", "The sound length could not be read.", error.message) }
+                            }
+                        }.start()
+                    }
+                    "save" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        val name = call.argument<String>("name").orEmpty()
+                        val mime = call.argument<String>("mime") ?: "application/octet-stream"
+                        Thread {
+                            try {
+                                val saved = saveDownload(path, name, mime)
+                                runOnUiThread { result.success(saved) }
+                            } catch (error: Exception) {
+                                runOnUiThread { result.error("save", "The file could not be saved.", error.message) }
+                            }
+                        }.start()
+                    }
+                    "join" -> {
+                        val first = call.argument<String>("first").orEmpty()
+                        val second = call.argument<String>("second").orEmpty()
+                        val dest = call.argument<String>("dest").orEmpty()
+                        Thread {
+                            try {
+                                val ok = joinClips(first, second, dest)
+                                runOnUiThread { result.success(ok) }
+                            } catch (_: Exception) {
+                                runOnUiThread { result.success(false) }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "net.nargan.luar/install")
             .setMethodCallHandler { call, result ->
                 if (call.method == "sdk") {
@@ -160,9 +227,181 @@ class MainActivity : FlutterActivity() {
             alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
         }
         Handler(Looper.getMainLooper()).post {
+            finishAndRemoveTask()
             android.os.Process.killProcess(android.os.Process.myPid())
             kotlin.system.exitProcess(0)
         }
+    }
+
+    private fun audioDuration(path: String): Int {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun audioPeaks(path: String, buckets: Int): List<Int> {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(path)
+        var track = -1
+        var format: MediaFormat? = null
+        for (index in 0 until extractor.trackCount) {
+            val candidate = extractor.getTrackFormat(index)
+            val mime = candidate.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                track = index
+                format = candidate
+                break
+            }
+        }
+        if (track < 0 || format == null) {
+            extractor.release()
+            return List(buckets) { 12 }
+        }
+        extractor.selectTrack(track)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: "audio/mp4a-latm"
+        val codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val peaks = IntArray(buckets)
+        val counts = IntArray(buckets)
+        val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else audioDuration(path) * 1000L
+        val span = max(duration, 1L)
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        try {
+            while (!outputDone) {
+                if (!inputDone) {
+                    val input = codec.dequeueInputBuffer(10_000)
+                    if (input >= 0) {
+                        val buffer = codec.getInputBuffer(input)!!
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(input, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val output = codec.dequeueOutputBuffer(info, 10_000)
+                if (output >= 0) {
+                    val buffer = codec.getOutputBuffer(output)
+                    if (buffer != null && info.size > 0) {
+                        val bucket = ((info.presentationTimeUs.coerceAtLeast(0) * buckets) / span).toInt().coerceIn(0, buckets - 1)
+                        peaks[bucket] = max(peaks[bucket], peakOf(buffer, info))
+                        counts[bucket] += 1
+                    }
+                    codec.releaseOutputBuffer(output, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                }
+            }
+        } finally {
+            codec.stop()
+            codec.release()
+            extractor.release()
+        }
+        val top = peaks.maxOrNull()?.coerceAtLeast(1) ?: 1
+        return peaks.mapIndexed { index, value ->
+            if (counts[index] == 0) 8 else (8 + (value * 92) / top).coerceIn(8, 100)
+        }
+    }
+
+    private fun peakOf(buffer: ByteBuffer, info: MediaCodec.BufferInfo): Int {
+        val start = info.offset
+        val end = (info.offset + info.size).coerceAtMost(buffer.limit())
+        var peak = 0
+        var at = start
+        while (at + 1 < end) {
+            val sample = (buffer.get(at).toInt() and 0xff) or (buffer.get(at + 1).toInt() shl 8)
+            val signed = if (sample >= 32768) sample - 65536 else sample
+            peak = max(peak, abs(signed))
+            at += 4
+        }
+        return peak
+    }
+
+    private fun saveDownload(path: String, name: String, mime: String): String {
+        val source = File(path)
+        if (!source.isFile) throw IllegalArgumentException("missing")
+        val safe = name.ifEmpty { source.name }.replace(Regex("[\\\\/]"), "_")
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safe)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("downloads")
+            contentResolver.openOutputStream(uri)?.use { output ->
+                FileInputStream(source).use { input -> input.copyTo(output) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return safe
+        }
+        val folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        folder.mkdirs()
+        val dest = File(folder, safe)
+        source.copyTo(dest, overwrite = true)
+        return dest.absolutePath
+    }
+
+    private fun joinClips(first: String, second: String, dest: String): Boolean {
+        if (!File(first).isFile || !File(second).isFile) return false
+        val muxer = MediaMuxer(dest, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val tracks = HashMap<Int, Int>()
+        var offset = 0L
+        try {
+            offset = copyClip(first, muxer, tracks, 0L, true)
+            if (offset <= 0L) return false
+            copyClip(second, muxer, tracks, offset, false)
+            muxer.stop()
+            return File(dest).length() > 0
+        } finally {
+            try { muxer.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun copyClip(path: String, muxer: MediaMuxer, tracks: HashMap<Int, Int>, offset: Long, start: Boolean): Long {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(path)
+        var end = offset
+        try {
+            if (start) {
+                for (index in 0 until extractor.trackCount) {
+                    tracks[index] = muxer.addTrack(extractor.getTrackFormat(index))
+                }
+                muxer.start()
+            }
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            for (index in 0 until extractor.trackCount) {
+                extractor.selectTrack(index)
+                val mapped = tracks[index] ?: continue
+                while (true) {
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = extractor.sampleTime + offset
+                    info.flags = extractor.sampleFlags
+                    muxer.writeSampleData(mapped, buffer, info)
+                    end = max(end, info.presentationTimeUs)
+                    extractor.advance()
+                }
+                extractor.unselectTrack(index)
+            }
+        } finally {
+            extractor.release()
+        }
+        return end
     }
 
     companion object {

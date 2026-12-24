@@ -385,14 +385,64 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
         }
         "messages" => {
             let conv = need_str(request, "conv")?;
-            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+            let around = request.get("around").and_then(|v| v.as_str()).unwrap_or("");
             with_local_chat(inner, conv, |chat| {
-                let mut value = chat.messages_json(limit);
+                let mut value = chat.messages_around(limit, around);
                 value["ok"] = json!(true);
                 value["balance"] = chat.balance_json();
                 Ok(value)
             })
         }
+        "search" => {
+            let conv = need_str(request, "conv")?;
+            let query = request.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = request.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
+            with_local_chat(inner, conv, |chat| {
+                let mut value = chat.search_json(query, kind, limit);
+                value["ok"] = json!(true);
+                Ok(value)
+            })
+        }
+        "search_when" => {
+            let conv = need_str(request, "conv")?;
+            let from = request.get("from").and_then(|v| v.as_u64()).unwrap_or(0);
+            let to = request.get("to").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
+            with_local_chat(inner, conv, |chat| {
+                let born = chat.born();
+                let now = proto::now_secs();
+                if from > now || to > now {
+                    return Err("That time has not happened yet.".into());
+                }
+                if born > 0 && to < born {
+                    return Err("That time is older than this chat.".into());
+                }
+                let mut value = chat.search_when(from, to, limit);
+                value["ok"] = json!(true);
+                Ok(value)
+            })
+        }
+        "attachments" => {
+            let conv = need_str(request, "conv")?;
+            let kind = request.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(80) as usize;
+            with_local_chat(inner, conv, |chat| {
+                let mut value = chat.attachments_json(kind, limit);
+                value["ok"] = json!(true);
+                value["born"] = json!(chat.born());
+                Ok(value)
+            })
+        }
+        "piece" => {
+            let conv = need_str(request, "conv")?;
+            let id = need_str(request, "id")?;
+            let flat = request.get("flat").and_then(|v| v.as_bool()).unwrap_or(false);
+            with_local_chat(inner, conv, |chat| chat.piece_json(id, flat))
+        }
+        "find" => find_notes(inner, request),
+        "pack_forward" => pack_forward(request),
         "media" => {
             let conv = need_str(request, "conv")?;
             let id = need_str(request, "id")?;
@@ -569,6 +619,102 @@ fn presets() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn chat_named(inner: &Inner, peer: &str) -> Result<Option<String>, String> {
+    let want = peer.trim().to_lowercase();
+    if want.is_empty() {
+        return Ok(None);
+    }
+    for row in list_chats(inner)? {
+        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        let known = row.get("peer").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        if name == want || known == want {
+            return Ok(Some(row.get("name").and_then(|v| v.as_str()).unwrap_or(peer).to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn find_notes(inner: &Inner, request: &Value) -> Result<Value, String> {
+    let query = request.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+    if query.is_empty() {
+        return Ok(json!({"ok": true, "hits": []}));
+    }
+    let mut hits = Vec::new();
+    // Newest chats first. Each chat is opened once and scanned newest-first, then closed.
+    for row in list_chats(inner)? {
+        if hits.len() >= 40 {
+            break;
+        }
+        let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
+        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let chat = Chat::open(&inner.root.join("chats").join(conv), &inner.key)?;
+        let found = chat.search_json(&query, "all", 8);
+        if let Some(items) = found.get("hits").and_then(|v| v.as_array()) {
+            for item in items {
+                hits.push(json!({
+                    "conv": conv,
+                    "name": name,
+                    "id": item.get("id"),
+                    "text": item.get("text"),
+                    "at": item.get("at"),
+                    "kind": item.get("kind"),
+                }));
+                if hits.len() >= 40 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(json!({"ok": true, "hits": hits}))
+}
+
+fn pack_forward(request: &Value) -> Result<Value, String> {
+    let text = request.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let items = request.get("notes").and_then(|v| v.as_array()).ok_or_else(|| "Missing forwarded notes.".to_string())?;
+    let mut notes = Vec::new();
+    for item in items {
+        let kind_name = item.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
+        if kind_name == "text" {
+            let body = item.get("text").and_then(|v| v.as_str()).unwrap_or("").as_bytes().to_vec();
+            if body.is_empty() {
+                continue;
+            }
+            notes.push(ForwardNote { kind: KIND_TEXT, body });
+        } else {
+            let inner_text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let parts = parts_from(item)?;
+            let body = if parts.is_empty() {
+                if inner_text.is_empty() {
+                    continue;
+                }
+                notes.push(ForwardNote { kind: KIND_TEXT, body: inner_text.as_bytes().to_vec() });
+                continue;
+            } else {
+                encode_bundle(inner_text, &parts)?
+            };
+            notes.push(ForwardNote { kind: KIND_BUNDLE, body });
+        }
+    }
+    let packed = encode_forward(text, &notes)?;
+    Ok(json!({"ok": true, "body_b64": net::base64_encode(&packed), "len": packed.len()}))
+}
+
+fn parts_from(item: &Value) -> Result<Vec<BundlePart>, String> {
+    let mut parts = Vec::new();
+    let Some(list) = item.get("parts").and_then(|v| v.as_array()) else {
+        return Ok(parts);
+    };
+    for part in list {
+        let kind_name = part.get("kind").and_then(|v| v.as_str()).unwrap_or("file");
+        let kind = part_kind(kind_name).ok_or_else(|| "That attachment type is unknown.".to_string())?;
+        let name = part.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let secs = part.get("secs").and_then(|v| v.as_u64()).unwrap_or(0).min(3600) as u16;
+        let bytes = net::base64_decode(part.get("body_b64").and_then(|v| v.as_str()).unwrap_or(""))?;
+        parts.push(BundlePart { kind, name, secs, bytes });
+    }
+    Ok(parts)
 }
 
 fn list_chats(inner: &Inner) -> Result<Vec<Value>, String> {
@@ -784,6 +930,9 @@ fn store_produced(inner: &mut Inner, produced: Produced, role: u8, peer: &str, o
     match produced {
         Produced::New(pair) => {
             let conv = hex::encode(pair.conv);
+            if let Some(existing) = chat_named(inner, peer)? {
+                return Err(format!("You already have a chat with {existing}. Open it and add luarzinho there."));
+            }
             let dir = inner.root.join("chats").join(&conv);
             Chat::create(&dir, &inner.key, role, &pair)?;
             let mut chat = Chat::open(&dir, &inner.key)?;
@@ -899,6 +1048,7 @@ fn meet_commit(inner: &mut Inner, request: &Value) -> Result<Value, String> {
 fn stamp_names(chat: &mut Chat, peer: &str, ours: &str) -> Result<(), String> {
     if !peer.is_empty() {
         let _ = chat.set_name(peer);
+        let _ = chat.set_peer(peer);
     }
     if !ours.is_empty() {
         chat.set_announced(ours)?;

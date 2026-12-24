@@ -1,11 +1,12 @@
 import 'dart:io';
-import 'dart:typed_data';
-
+import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:video_player/video_player.dart';
 
 import 'format.dart';
+import 'sound.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -49,6 +50,14 @@ String mediaExt(ChatPart part) {
       return 'mp4';
     case 'voice':
       return 'm4a';
+    case 'audio':
+      final dot = part.name.lastIndexOf('.');
+      if (dot >= 0 && dot < part.name.length - 1) {
+        return part.name.substring(dot + 1).replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+      }
+      return 'm4a';
+    case 'forward':
+      return 'fwd';
     default:
       final dot = part.name.lastIndexOf('.');
       if (dot >= 0 && dot < part.name.length - 1) {
@@ -232,45 +241,346 @@ class MediaThumb extends StatelessWidget {
   }
 }
 
+class PlayMark {
+  const PlayMark({this.id, this.position = Duration.zero, this.duration = Duration.zero, this.playing = false});
+  final String? id;
+  final Duration position;
+  final Duration duration;
+  final bool playing;
+}
+
 class VoiceBar extends StatefulWidget {
-  const VoiceBar({super.key, required this.file, required this.secs, required this.mine, required this.playingId, required this.id, required this.onPlay});
+  const VoiceBar({
+    super.key,
+    required this.file,
+    required this.secs,
+    required this.bytes,
+    required this.mine,
+    required this.play,
+    required this.id,
+    required this.onPlay,
+    required this.onSeek,
+    this.name = '',
+    this.straight = false,
+  });
   final File? file;
   final int secs;
+  final int bytes;
   final bool mine;
-  final String? playingId;
+  final PlayMark play;
   final String id;
   final VoidCallback onPlay;
+  final ValueChanged<double> onSeek;
+  final String name;
+  final bool straight;
 
   @override
   State<VoiceBar> createState() => _VoiceBarState();
 }
 
 class _VoiceBarState extends State<VoiceBar> {
+  List<int> peaks = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(VoiceBar old) {
+    super.didUpdateWidget(old);
+    if (old.file?.path != widget.file?.path) _load();
+  }
+
+  Future<void> _load() async {
+    final file = widget.file;
+    if (file == null || widget.straight) return;
+    final next = await soundPeaks(file.path);
+    if (mounted) setState(() => peaks = next);
+  }
+
   @override
   Widget build(BuildContext context) {
     final color = widget.mine ? ink : lime;
-    final playing = widget.playingId == widget.id;
+    final active = widget.play.id == widget.id;
+    final duration = active && widget.play.duration > Duration.zero
+        ? widget.play.duration
+        : Duration(seconds: widget.secs < 1 ? 1 : widget.secs);
+    final progress = active && duration.inMilliseconds > 0
+        ? (widget.play.position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0)
+        : 0.0;
+    final shown = active ? widget.play.position.inSeconds : widget.secs;
+    final size = widget.bytes > 0 ? _sizeLabel(widget.bytes) : '';
     return SizedBox(
-      width: 220,
-      height: 44,
-      child: Row(
+      width: 248,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IconButton(
-            onPressed: widget.file == null ? null : widget.onPlay,
-            icon: Icon(playing ? Icons.pause : Icons.play_arrow, color: color),
+          if (widget.name.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 2),
+              child: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 13)),
+            ),
+          Row(
+            children: [
+              IconButton(
+                onPressed: widget.file == null ? null : widget.onPlay,
+                icon: Icon(active && widget.play.playing ? Icons.pause : Icons.play_arrow, color: color),
+              ),
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: _ScrubTrack(
+                    progress: progress,
+                    color: color,
+                    peaks: widget.straight ? const [] : peaks,
+                    straight: widget.straight,
+                    onSeek: widget.file == null ? null : widget.onSeek,
+                  ),
+                ),
+              ),
+            ],
           ),
-          Expanded(
-            child: Container(
-              height: 3,
-              decoration: BoxDecoration(color: color.withValues(alpha: 0.35), borderRadius: BorderRadius.circular(2)),
+          Padding(
+            padding: const EdgeInsets.only(left: 12, bottom: 2),
+            child: Text(
+              size.isEmpty ? clockLabel(shown) : '${clockLabel(shown)}, $size',
+              style: TextStyle(color: color, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()]),
             ),
           ),
-          const SizedBox(width: 8),
-          Text(clockLabel(widget.secs), style: TextStyle(color: color, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()])),
         ],
       ),
     );
   }
+}
+
+String _sizeLabel(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  final kb = bytes / 1024;
+  return '${kb.toStringAsFixed(kb >= 10 ? 0 : 1).replaceAll('.', ',')} KB';
+}
+
+class _ScrubTrack extends StatelessWidget {
+  const _ScrubTrack({required this.progress, required this.color, required this.peaks, required this.straight, this.onSeek});
+  final double progress;
+  final Color color;
+  final List<int> peaks;
+  final bool straight;
+  final ValueChanged<double>? onSeek;
+
+  void _at(Offset local, double width) {
+    if (onSeek == null || width <= 0) return;
+    onSeek!((local.dx / width).clamp(0.0, 1.0));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (details) => _at(details.localPosition, box.maxWidth),
+          onHorizontalDragUpdate: (details) => _at(details.localPosition, box.maxWidth),
+          child: CustomPaint(
+            painter: _TrackPainter(progress: progress, color: color, peaks: peaks, straight: straight),
+            child: const SizedBox.expand(),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TrackPainter extends CustomPainter {
+  const _TrackPainter({required this.progress, required this.color, required this.peaks, required this.straight});
+  final double progress;
+  final Color color;
+  final List<int> peaks;
+  final bool straight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final played = Paint()..color = color;
+    final rest = Paint()..color = color.withValues(alpha: 0.35);
+    if (straight || peaks.isEmpty) {
+      final y = size.height / 2;
+      canvas.drawRRect(RRect.fromLTRBR(0, y - 2, size.width, y + 2, const Radius.circular(2)), rest);
+      canvas.drawRRect(RRect.fromLTRBR(0, y - 2, size.width * progress, y + 2, const Radius.circular(2)), played);
+    } else {
+      final count = peaks.length;
+      final gap = 2.0;
+      final bar = max(1.5, (size.width - gap * (count - 1)) / count);
+      for (var i = 0; i < count; i++) {
+        final h = size.height * (peaks[i] / 100);
+        final x = i * (bar + gap);
+        final top = (size.height - h) / 2;
+        final paint = (i + 0.5) / count <= progress ? played : rest;
+        canvas.drawRRect(RRect.fromLTRBR(x, top, x + bar, top + h, const Radius.circular(1)), paint);
+      }
+    }
+    final knob = Offset(size.width * progress, size.height / 2);
+    canvas.drawCircle(knob, 6, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrackPainter old) => old.progress != progress || old.peaks != peaks || old.color != color;
+}
+
+class CirclePlayer extends StatefulWidget {
+  const CirclePlayer({
+    super.key,
+    required this.file,
+    required this.secs,
+    required this.mine,
+    required this.active,
+    required this.onClaim,
+  });
+  final File? file;
+  final int secs;
+  final bool mine;
+  final bool active;
+  final VoidCallback onClaim;
+
+  @override
+  State<CirclePlayer> createState() => _CirclePlayerState();
+}
+
+class _CirclePlayerState extends State<CirclePlayer> {
+  VideoPlayerController? _video;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _open();
+  }
+
+  @override
+  void didUpdateWidget(CirclePlayer old) {
+    super.didUpdateWidget(old);
+    if (old.file?.path != widget.file?.path) {
+      _open();
+    } else if (!widget.active && _video?.value.isPlaying == true) {
+      _video?.pause();
+    }
+  }
+
+  Future<void> _open() async {
+    await _video?.dispose();
+    _video = null;
+    _ready = false;
+    final file = widget.file;
+    if (file == null) {
+      if (mounted) setState(() {});
+      return;
+    }
+    final controller = VideoPlayerController.file(file);
+    _video = controller;
+    await controller.initialize();
+    await controller.setLooping(false);
+    controller.addListener(() {
+      if (mounted) setState(() {});
+    });
+    if (mounted) setState(() => _ready = true);
+  }
+
+  @override
+  void dispose() {
+    _video?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle() async {
+    final video = _video;
+    if (video == null || !_ready) return;
+    widget.onClaim();
+    if (video.value.isPlaying) {
+      await video.pause();
+    } else {
+      await video.play();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _seek(double turn) async {
+    final video = _video;
+    if (video == null || !_ready) return;
+    widget.onClaim();
+    final total = video.value.duration;
+    await video.seekTo(total * turn.clamp(0.0, 1.0));
+    await video.play();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.mine ? ink : lime;
+    final video = _video;
+    final total = video?.value.duration ?? Duration(seconds: widget.secs);
+    final position = video?.value.position ?? Duration.zero;
+    final progress = total.inMilliseconds <= 0 ? 0.0 : (position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
+    return SizedBox(
+      width: 196,
+      height: 196,
+      child: GestureDetector(
+        onTap: _toggle,
+        onPanUpdate: (details) {
+          final box = context.findRenderObject() as RenderBox?;
+          if (box == null) return;
+          final local = box.globalToLocal(details.globalPosition);
+          final center = Offset(box.size.width / 2, box.size.height / 2);
+          final angle = atan2(local.dy - center.dy, local.dx - center.dx);
+          var turn = (angle + pi / 2) / (2 * pi);
+          if (turn < 0) turn += 1;
+          _seek(turn);
+        },
+        child: CustomPaint(
+          painter: _RingPainter(progress: progress, color: color),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: ClipOval(
+              child: video == null || !_ready
+                  ? const ColoredBox(color: ink, child: Center(child: LuarMotion(size: 22)))
+                  : FittedBox(
+                      fit: BoxFit.cover,
+                      child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: VideoPlayer(video)),
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  const _RingPainter({required this.progress, required this.color});
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width / 2 - 4;
+    final track = Paint()
+      ..color = color.withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    final played = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    canvas.drawCircle(center, radius, track);
+    canvas.drawArc(Rect.fromCircle(center: center, radius: radius), -pi / 2, 2 * pi * progress, false, played);
+    final angle = -pi / 2 + 2 * pi * progress;
+    final knob = Offset(center.dx + radius * cos(angle), center.dy + radius * sin(angle));
+    canvas.drawCircle(knob, 7, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RingPainter old) => old.progress != progress || old.color != color;
 }
 
 class FileRow extends StatelessWidget {
@@ -338,9 +648,15 @@ class _MediaViewerState extends State<MediaViewer> {
 
   @override
   void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _video?.dispose();
     _pages.dispose();
     super.dispose();
+  }
+
+  void _setChrome(bool show) {
+    setState(() => _chrome = show);
+    SystemChrome.setEnabledSystemUIMode(show ? SystemUiMode.edgeToEdge : SystemUiMode.immersiveSticky);
   }
 
   Future<void> _openVideo() async {
@@ -366,7 +682,7 @@ class _MediaViewerState extends State<MediaViewer> {
       backgroundColor: Colors.black,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _chrome = !_chrome),
+        onTap: () => _setChrome(!_chrome),
         child: Stack(
           fit: StackFit.expand,
           children: [

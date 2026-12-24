@@ -7,6 +7,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:camera/camera.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -17,15 +18,21 @@ import 'package:video_compress_next/video_compress_next.dart';
 import '../album.dart';
 import '../format.dart';
 import '../online_dot.dart';
+import '../press.dart';
 import '../session.dart';
+import '../sound.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'browse.dart';
+import 'forward.dart';
+import 'near.dart';
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key, required this.session, required this.conv, required this.name});
+  const ChatPage({super.key, required this.session, required this.conv, required this.name, this.jump});
   final Session session;
   final String conv;
   final String name;
+  final String? jump;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -33,6 +40,8 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _text = TextEditingController();
+  final _compose = ScrollController();
+  final _list = ScrollController();
   Timer? _poll;
   Timer? _recordTick;
   Map<String, dynamic> balance = {};
@@ -55,6 +64,9 @@ class _ChatPageState extends State<ChatPage> {
   final _mediaFiles = <String, Future<File?>>{};
   final _voice = AudioPlayer();
   String? _playingVoice;
+  String? _playingCircle;
+  PlayMark play = const PlayMark();
+  String? _jumpId;
   final _recorder = AudioRecorder();
   bool recordingVoice = false;
   bool recordingCircle = false;
@@ -63,18 +75,35 @@ class _ChatPageState extends State<ChatPage> {
   DateTime? _recordStarted;
   bool _holdVoice = false;
   bool _holdCircle = false;
+  bool _circleBusy = false;
+  bool _frontCamera = true;
+  final _circleClips = <String>[];
 
   @override
   void initState() {
     super.initState();
     title = widget.name;
+    _jumpId = widget.jump;
     _text.addListener(_onCompose);
     unawaited(widget.session.command({'op': 'hold', 'conv': widget.conv}));
     unawaited(_loadMine());
     _refresh();
     _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh(quiet: true));
     _voice.onPlayerComplete.listen((_) {
-      if (mounted) setState(() => _playingVoice = null);
+      if (mounted) {
+        setState(() {
+          _playingVoice = null;
+          play = const PlayMark();
+        });
+      }
+    });
+    _voice.onPositionChanged.listen((position) {
+      if (!mounted || _playingVoice == null) return;
+      setState(() => play = PlayMark(id: _playingVoice, position: position, duration: play.duration, playing: true));
+    });
+    _voice.onDurationChanged.listen((duration) {
+      if (!mounted || _playingVoice == null) return;
+      setState(() => play = PlayMark(id: _playingVoice, position: play.position, duration: duration, playing: play.playing));
     });
   }
 
@@ -83,6 +112,8 @@ class _ChatPageState extends State<ChatPage> {
     _poll?.cancel();
     _recordTick?.cancel();
     _text.dispose();
+    _compose.dispose();
+    _list.dispose();
     unawaited(_voice.dispose());
     unawaited(_recorder.dispose());
     unawaited(_circleCam?.dispose() ?? Future<void>.value());
@@ -103,6 +134,9 @@ class _ChatPageState extends State<ChatPage> {
   int _previewGen = 0;
 
   void _onCompose() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_compose.hasClients) _compose.jumpTo(_compose.position.maxScrollExtent);
+    });
     final generation = ++_previewGen;
     final body = _text.text;
     if (body.isEmpty && attachments.isEmpty) {
@@ -168,7 +202,12 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _showLocal({bool quiet = false}) async {
-    final reply = await widget.session.command({'op': 'messages', 'conv': widget.conv});
+    final reply = await widget.session.command({
+      'op': 'messages',
+      'conv': widget.conv,
+      'limit': 200,
+      if (_jumpId != null) 'around': _jumpId,
+    });
     if (!mounted || reply['ok'] != true) {
       if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.' && '${reply['error']}' != 'luar is still opening.') {
         setState(() => error = uiCopy('${reply['error']}'));
@@ -195,6 +234,13 @@ class _ChatPageState extends State<ChatPage> {
       if (selected.isEmpty) picking = false;
       error = '';
     });
+    final jump = _jumpId;
+    if (jump != null && jump.isNotEmpty) {
+      _jumpId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_jumpTo(jump));
+      });
+    }
   }
 
   Future<void> _cancel(String id) async {
@@ -310,6 +356,8 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(leading: const Icon(Icons.image_outlined, color: lime), title: Text(uiCopy('Photo')), onTap: () => Navigator.pop(context, 'photo')),
             ListTile(leading: const Icon(Icons.videocam_outlined, color: lime), title: Text(uiCopy('Video')), onTap: () => Navigator.pop(context, 'video')),
             ListTile(leading: const Icon(Icons.insert_drive_file_outlined, color: lime), title: Text(uiCopy('File')), onTap: () => Navigator.pop(context, 'file')),
+            ListTile(leading: const Icon(Icons.mic_none, color: lime), title: Text(uiCopy('Voice')), onTap: () => Navigator.pop(context, 'voice')),
+            ListTile(leading: const Icon(Icons.radio_button_checked, color: lime), title: Text(uiCopy('Circle')), onTap: () => Navigator.pop(context, 'circle')),
           ],
         ),
       ),
@@ -317,6 +365,8 @@ class _ChatPageState extends State<ChatPage> {
     if (choice == 'photo') await _attachPhotos();
     if (choice == 'video') await _attachVideo();
     if (choice == 'file') await _attachFiles();
+    if (choice == 'voice') await _startVoice();
+    if (choice == 'circle') await _startCircle();
   }
 
   Future<void> _attachPhotos() async {
@@ -414,7 +464,15 @@ class _ChatPageState extends State<ChatPage> {
         if (mounted) setState(() => error = uiCopy('That file is too large for one send.'));
         continue;
       }
-      ready.add(_Shot(_shotSeq++, 'file', bytes, name: file.name));
+      final audio = looksLikeAudio(file.name);
+      var secs = 0;
+      if (audio) {
+        final dir = await getTemporaryDirectory();
+        final probe = File('${dir.path}/probe-${DateTime.now().millisecondsSinceEpoch}-${file.name}');
+        await probe.writeAsBytes(bytes, flush: true);
+        secs = ((await soundMillis(probe.path)) / 1000).round().clamp(0, 3600);
+      }
+      ready.add(_Shot(_shotSeq++, audio ? 'audio' : 'file', bytes, name: file.name, secs: secs));
     }
     _addShots(ready);
   }
@@ -520,9 +578,14 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
-  Future<void> _stopVoice() async {
+  Future<void> _stopVoice({bool keep = true}) async {
     _holdVoice = false;
-    if (!recordingVoice) return;
+    if (!recordingVoice) {
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+      return;
+    }
     _recordTick?.cancel();
     final path = await _recorder.stop();
     final started = _recordStarted;
@@ -530,77 +593,161 @@ class _ChatPageState extends State<ChatPage> {
       recordingVoice = false;
       recordSecs = 0;
     });
-    if (path == null) return;
+    if (!keep || path == null) return;
     final bytes = await File(path).readAsBytes();
     final secs = started == null ? 1 : DateTime.now().difference(started).inSeconds.clamp(1, 60);
     if (bytes.isEmpty) return;
     _addShots([_Shot(_shotSeq++, 'voice', bytes, secs: secs)]);
   }
 
-  Future<void> _startCircle() async {
-    if (!_canAttach() || recordingVoice || recordingCircle) return;
-    _holdCircle = true;
-    final cam = await Permission.camera.request();
-    final mic = await Permission.microphone.request();
-    if (!cam.isGranted || !mic.isGranted) {
-      if (mounted) setState(() => error = uiCopy('luar needs the camera and the microphone for a circle.'));
-      return;
-    }
+  Future<CameraDescription?> _circleLens() async {
     final cameras = await availableCameras();
-    if (cameras.isEmpty) {
-      if (mounted) setState(() => error = uiCopy('This phone has no camera luar can use.'));
-      return;
-    }
-    final front = cameras.cast<CameraDescription?>().firstWhere(
-          (item) => item?.lensDirection == CameraLensDirection.front,
+    if (cameras.isEmpty) return null;
+    final want = _frontCamera ? CameraLensDirection.front : CameraLensDirection.back;
+    return cameras.cast<CameraDescription?>().firstWhere(
+          (item) => item?.lensDirection == want,
           orElse: () => cameras.first,
         ) ??
         cameras.first;
-    final controller = CameraController(front, ResolutionPreset.medium, enableAudio: true);
-    await controller.initialize();
-    await controller.startVideoRecording();
-    if (!_holdCircle) {
-      try {
-        await controller.stopVideoRecording();
-      } catch (_) {}
-      await controller.dispose();
-      return;
-    }
-    _circleCam = controller;
-    _recordStarted = DateTime.now();
-    setState(() {
-      recordingCircle = true;
-      recordSecs = 0;
-    });
-    _recordTick?.cancel();
-    _recordTick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      setState(() => recordSecs += 1);
-      if (recordSecs >= 60) unawaited(_stopCircle());
-    });
   }
 
-  Future<void> _stopCircle() async {
+  Future<void> _startCircle() async {
+    if (!_canAttach() || recordingVoice || recordingCircle || _circleBusy) return;
+    _circleBusy = true;
+    _holdCircle = true;
+    _circleClips.clear();
+    try {
+      final previous = _circleCam;
+      _circleCam = null;
+      if (previous != null) {
+        try {
+          if (previous.value.isRecordingVideo) await previous.stopVideoRecording();
+        } catch (_) {}
+        await previous.dispose();
+      }
+      final cam = await Permission.camera.request();
+      final mic = await Permission.microphone.request();
+      if (!cam.isGranted || !mic.isGranted) {
+        if (mounted) setState(() => error = uiCopy('luar needs the camera and the microphone for a circle.'));
+        return;
+      }
+      final lens = await _circleLens();
+      if (lens == null) {
+        if (mounted) setState(() => error = uiCopy('This phone has no camera luar can use.'));
+        return;
+      }
+      final controller = CameraController(lens, ResolutionPreset.medium, enableAudio: true);
+      await controller.initialize();
+      await controller.startVideoRecording();
+      if (!_holdCircle || !mounted) {
+        try {
+          await controller.stopVideoRecording();
+        } catch (_) {}
+        await controller.dispose();
+        return;
+      }
+      _circleCam = controller;
+      _recordStarted = DateTime.now();
+      setState(() {
+        recordingCircle = true;
+        recordSecs = 0;
+      });
+      _recordTick?.cancel();
+      _recordTick = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => recordSecs += 1);
+        if (recordSecs >= 60) unawaited(_stopCircle());
+      });
+    } catch (_) {
+      if (mounted) setState(() => error = uiCopy('The circle could not start. Try again.'));
+      recordingCircle = false;
+    } finally {
+      if (!recordingCircle) _circleBusy = false;
+    }
+  }
+
+  Future<void> _flipCircle() async {
+    final controller = _circleCam;
+    if (controller == null || !recordingCircle || _circleBusy) return;
+    _circleBusy = true;
+    try {
+      XFile? clip;
+      try {
+        clip = await controller.stopVideoRecording();
+      } catch (_) {}
+      await controller.dispose();
+      _circleCam = null;
+      if (clip != null) _circleClips.add(clip.path);
+      _frontCamera = !_frontCamera;
+      final lens = await _circleLens();
+      if (lens == null || !mounted) return;
+      final next = CameraController(lens, ResolutionPreset.medium, enableAudio: true);
+      await next.initialize();
+      await next.startVideoRecording();
+      if (!mounted || !recordingCircle) {
+        try {
+          await next.stopVideoRecording();
+        } catch (_) {}
+        await next.dispose();
+        return;
+      }
+      setState(() => _circleCam = next);
+    } catch (_) {
+      if (mounted) setState(() => error = uiCopy('The camera could not switch.'));
+    } finally {
+      _circleBusy = false;
+    }
+  }
+
+  Future<void> _stopCircle({bool keep = true}) async {
     _holdCircle = false;
-    if (!recordingCircle) return;
+    if (!recordingCircle && _circleCam == null) {
+      _circleBusy = false;
+      return;
+    }
     _recordTick?.cancel();
     final controller = _circleCam;
     setState(() {
       recordingCircle = false;
       recordSecs = 0;
     });
-    if (controller == null) return;
     XFile? clip;
-    try {
-      clip = await controller.stopVideoRecording();
-    } catch (_) {}
-    await controller.dispose();
+    if (controller != null) {
+      try {
+        clip = await controller.stopVideoRecording();
+      } catch (_) {}
+      await controller.dispose();
+    }
     _circleCam = null;
-    if (clip == null || !mounted) return;
+    _circleBusy = false;
+    if (!keep || !mounted) {
+      _circleClips.clear();
+      return;
+    }
+    if (clip != null) _circleClips.add(clip.path);
+    if (_circleClips.isEmpty) {
+      if (mounted) setState(() => error = uiCopy('That circle was not saved. Try again.'));
+      return;
+    }
+    var path = _circleClips.first;
+    if (_circleClips.length > 1) {
+      final dir = await getTemporaryDirectory();
+      for (var i = 1; i < _circleClips.length; i++) {
+        final dest = '${dir.path}/circle-join-${DateTime.now().millisecondsSinceEpoch}-$i.mp4';
+        final joined = await joinClips(path, _circleClips[i], dest);
+        path = joined ? dest : _circleClips[i];
+      }
+    }
+    _circleClips.clear();
+    if (!mounted) return;
     setState(() => compressing = true);
     try {
-      final packed = await _fitVideo(clip.path, circle: true);
-      if (packed != null) _addShots([packed]);
+      final packed = await _fitVideo(path, circle: true);
+      if (packed != null) {
+        _addShots([packed]);
+      } else if (mounted && error.isEmpty) {
+        setState(() => error = uiCopy('That circle could not be attached.'));
+      }
     } finally {
       if (mounted) setState(() => compressing = false);
     }
@@ -681,14 +828,227 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _playVoice(ChatPart part) async {
     final file = await _media(part);
     if (file == null) return;
-    if (_playingVoice == part.id) {
+    if (_playingVoice == part.id && play.playing) {
       await _voice.pause();
-      if (mounted) setState(() => _playingVoice = null);
+      if (mounted) {
+        setState(() {
+          play = PlayMark(id: part.id, position: play.position, duration: play.duration, playing: false);
+        });
+      }
+      return;
+    }
+    if (_playingVoice == part.id && !play.playing) {
+      await _voice.resume();
+      if (mounted) setState(() => play = PlayMark(id: part.id, position: play.position, duration: play.duration, playing: true));
       return;
     }
     await _voice.stop();
     await _voice.play(DeviceFileSource(file.path));
-    if (mounted) setState(() => _playingVoice = part.id);
+    if (mounted) {
+      setState(() {
+        _playingVoice = part.id;
+        _playingCircle = null;
+        play = PlayMark(id: part.id, position: Duration.zero, duration: Duration(seconds: part.secs), playing: true);
+      });
+    }
+  }
+
+  Future<void> _seekVoice(ChatPart part, double turn) async {
+    final file = await _media(part);
+    if (file == null) return;
+    if (_playingVoice != part.id) {
+      await _voice.stop();
+      await _voice.play(DeviceFileSource(file.path));
+      _playingVoice = part.id;
+    }
+    final total = play.duration > Duration.zero ? play.duration : Duration(seconds: part.secs < 1 ? 1 : part.secs);
+    final at = total * turn.clamp(0.0, 1.0);
+    await _voice.seek(at);
+    await _voice.resume();
+    if (mounted) {
+      setState(() {
+        _playingCircle = null;
+        play = PlayMark(id: part.id, position: at, duration: total, playing: true);
+      });
+    }
+  }
+
+  Future<void> _jumpTo(String id) async {
+    _jumpId = id;
+    await _showLocal();
+    if (!mounted) return;
+    final index = messages.indexWhere((item) => item['id'] == id);
+    if (index < 0 || !_list.hasClients) return;
+    final reverseIndex = messages.length - 1 - index;
+    await _list.animateTo(
+      (reverseIndex * 96.0).clamp(0.0, _list.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Future<void> _openBrowse() async {
+    final born = (balance['born'] as num?)?.toInt() ?? 0;
+    final id = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => BrowsePage(session: widget.session, conv: widget.conv, born: born)),
+    );
+    if (id != null && id.isNotEmpty) await _jumpTo(id);
+  }
+
+  Future<void> _refill() async {
+    final cap = (balance['cap'] as num?)?.toInt() ?? 0;
+    final peer = '${balance['peer'] ?? title}';
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv, peer: peer, floor: cap)),
+    );
+    await _refresh();
+  }
+
+  List<Map<String, dynamic>> get _picked => messages.where((item) => selected.contains('${item['id']}')).toList();
+
+  bool get _pickedHasText => _picked.any((item) => '${item['text'] ?? ''}'.trim().isNotEmpty);
+
+  bool get _pickedHasMedia => _picked.any((item) => partsOf(item).isNotEmpty);
+
+  Future<void> _copySelected() async {
+    final lines = _picked.map((item) => '${item['text'] ?? ''}'.trim()).where((line) => line.isNotEmpty).toList();
+    if (lines.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (mounted) setState(() => error = uiCopy('Copied.'));
+  }
+
+  Future<void> _downloadSelected() async {
+    final rows = <({ChatPart part, String message})>[];
+    for (final message in _picked) {
+      for (final part in partsOf(message)) {
+        if (part.kind == 'forward') continue;
+        rows.add((part: part, message: '${message['id']}'));
+      }
+    }
+    if (rows.isEmpty || !mounted) return;
+    final chosen = <String>{for (final row in rows) row.part.id};
+    final go = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: ink,
+      isScrollControlled: true,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(uiCopy('Choose what to save')),
+                    const SizedBox(height: 12),
+                    GridView.builder(
+                      shrinkWrap: true,
+                      itemCount: rows.length,
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 8, crossAxisSpacing: 8),
+                      itemBuilder: (context, index) {
+                        final part = rows[index].part;
+                        final on = chosen.contains(part.id);
+                        return Pressable(
+                          onTap: () => setSheet(() {
+                            if (on) {
+                              chosen.remove(part.id);
+                            } else {
+                              chosen.add(part.id);
+                            }
+                          }),
+                          child: Container(
+                            decoration: BoxDecoration(border: Border.all(color: lime, width: 2), borderRadius: luarRadius, color: on ? lime : ink),
+                            alignment: Alignment.center,
+                            padding: const EdgeInsets.all(8),
+                            child: Text(
+                              part.name.isEmpty ? uiCopy(part.kind) : part.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: on ? ink : lime, fontSize: 12),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Save chosen'))),
+                    TextButton(
+                      onPressed: () {
+                        chosen
+                          ..clear()
+                          ..addAll(rows.map((row) => row.part.id));
+                        Navigator.pop(context, true);
+                      },
+                      child: Text(uiCopy('Save all')),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (go != true) return;
+    var saved = 0;
+    for (final row in rows) {
+      if (!chosen.contains(row.part.id)) continue;
+      final file = await _media(row.part);
+      if (file == null) continue;
+      final name = row.part.name.isEmpty ? '${row.part.id}.${mediaExt(row.part)}' : row.part.name;
+      final where = await saveDownload(file.path, name, mimeOf(name));
+      if (where != null) saved += 1;
+    }
+    if (mounted) setState(() => error = saved == 0 ? uiCopy('Nothing was saved.') : uiCopy('Saved $saved.'));
+  }
+
+  Future<void> _forwardSelected() async {
+    final ids = selected.toList();
+    if (ids.isEmpty) return;
+    final sent = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => ForwardPage(session: widget.session, conv: widget.conv, ids: ids)),
+    );
+    if (sent == true && mounted) {
+      setState(() {
+        selected.clear();
+        picking = false;
+      });
+    }
+  }
+
+  Future<void> _functions() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: ink,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.bluetooth, color: lime),
+              title: Text(uiCopy('Add luarzinho')),
+              onTap: () {
+                Navigator.pop(context);
+                _refill();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.search, color: lime),
+              title: Text(uiCopy('Search this chat')),
+              onTap: () {
+                Navigator.pop(context);
+                _openBrowse();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openParts(Map<String, dynamic> message, ChatPart tapped) async {
@@ -728,22 +1088,31 @@ class _ChatPageState extends State<ChatPage> {
       appBar: AppBar(
         title: picking
             ? Text(uiCopy('${selected.length} selected'))
-            : Row(
-                children: [
-                  Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  const SizedBox(width: 8),
-                  OnlineDot(online: balance['peer_online'] == true),
-                ],
+            : Pressable(
+                onTap: gone ? null : _openBrowse,
+                child: Row(
+                  children: [
+                    Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    const SizedBox(width: 8),
+                    OnlineDot(online: balance['peer_online'] == true),
+                  ],
+                ),
               ),
         actions: picking
             ? [
-                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
+                if (_pickedHasText) IconButton(onPressed: _copySelected, tooltip: uiCopy('Copy'), icon: const Icon(Icons.copy)),
+                if (_pickedHasMedia) IconButton(onPressed: _downloadSelected, tooltip: uiCopy('Download'), icon: const Icon(Icons.download_outlined)),
+                IconButton(onPressed: _forwardSelected, tooltip: uiCopy('Forward'), icon: const Icon(Icons.shortcut)),
                 IconButton(onPressed: _dropSelected, tooltip: uiCopy('Delete notes'), icon: const Icon(Icons.delete_outline)),
+                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
               ]
-            : null,
+            : [
+                IconButton(onPressed: gone ? null : _refill, tooltip: uiCopy('Add luarzinho'), icon: const Icon(Icons.bluetooth)),
+                IconButton(onPressed: _functions, tooltip: uiCopy('Chat tools'), icon: const Icon(Icons.more_horiz)),
+              ],
         bottom: loaded
             ? PreferredSize(
-                preferredSize: const Size.fromHeight(44),
+                preferredSize: const Size.fromHeight(62),
                 child: BalanceBar(balance: balance, aside: cost == null ? null : costAside(noteUnits(cost!, unit))),
               )
             : null,
@@ -825,6 +1194,7 @@ class _ChatPageState extends State<ChatPage> {
                             ],
                           )
                         : ListView.builder(
+                            controller: _list,
                             reverse: true,
                             physics: const AlwaysScrollableScrollPhysics(),
                             padding: const EdgeInsets.symmetric(vertical: 8),
@@ -842,6 +1212,10 @@ class _ChatPageState extends State<ChatPage> {
                                 picked: selected.contains(id),
                                 hide: leaving.contains(id),
                                 playingVoice: _playingVoice,
+                                play: play,
+                                playingCircle: _playingCircle,
+                                onSeek: picking ? null : _seekVoice,
+                                onCircle: picking ? null : (id) => setState(() => _playingCircle = id),
                                 onPress: picking ? () => _toggle(id) : null,
                                 onHold: gone ? null : () => _toggle(id),
                                 onCancel: !gone && !picking && inFlight ? () => _cancel(id) : null,
@@ -919,10 +1293,12 @@ class _ChatPageState extends State<ChatPage> {
                                 const LuarMotion(size: 18),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(uiCopy(recordingCircle ? 'Recording a circle ${clockLabel(recordSecs)}' : 'Recording a voice message ${clockLabel(recordSecs)}'), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]))),
+                                TextButton(onPressed: () => recordingCircle ? _stopCircle(keep: false) : _stopVoice(keep: false), child: Text(uiCopy('Cancel'))),
                                 TextButton(onPressed: recordingCircle ? _stopCircle : _stopVoice, child: Text(uiCopy('Done'))),
                               ],
                             )
                           : Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
@@ -930,25 +1306,15 @@ class _ChatPageState extends State<ChatPage> {
                                   tooltip: uiCopy('Attach'),
                                   icon: compressing ? const LuarMotion(size: 18) : const Icon(Icons.attach_file, color: lime),
                                 ),
-                                GestureDetector(
-                                  onLongPressStart: sending || compressing ? null : (_) { _holdCircle = true; _startCircle(); },
-                                  onLongPressEnd: sending || compressing ? null : (_) => _stopCircle(),
-                                  child: IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: sending || compressing ? null : _startCircle,
-                                    tooltip: uiCopy('Circle'),
-                                    icon: const Icon(Icons.radio_button_checked, color: lime),
-                                  ),
-                                ),
-                                Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: InputDecoration(hintText: uiCopy('Note')))),
-                                GestureDetector(
-                                  onLongPressStart: sending || compressing ? null : (_) { _holdVoice = true; _startVoice(); },
-                                  onLongPressEnd: sending || compressing ? null : (_) => _stopVoice(),
-                                  child: IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: sending || compressing ? null : _startVoice,
-                                    tooltip: uiCopy('Voice'),
-                                    icon: const Icon(Icons.mic_none, color: lime),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _text,
+                                    scrollController: _compose,
+                                    minLines: 1,
+                                    maxLines: 6,
+                                    keyboardType: TextInputType.multiline,
+                                    textInputAction: TextInputAction.newline,
+                                    decoration: InputDecoration(hintText: uiCopy('Note')),
                                   ),
                                 ),
                                 IconButton(
@@ -975,10 +1341,21 @@ class _ChatPageState extends State<ChatPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       ClipOval(
-                        child: SizedBox(width: 240, height: 240, child: CameraPreview(_circleCam!)),
+                        child: SizedBox(
+                          width: (MediaQuery.sizeOf(context).width - 48).clamp(240.0, 340.0),
+                          height: (MediaQuery.sizeOf(context).width - 48).clamp(240.0, 340.0),
+                          child: CameraPreview(_circleCam!),
+                        ),
                       ),
                       const SizedBox(height: 16),
-                      TextButton(onPressed: _stopCircle, child: Text(uiCopy('Done'))),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(onPressed: () => _stopCircle(keep: false), child: Text(uiCopy('Cancel'))),
+                          IconButton(onPressed: _flipCircle, tooltip: uiCopy('Switch camera'), icon: const Icon(Icons.cameraswitch, color: lime)),
+                          TextButton(onPressed: _stopCircle, child: Text(uiCopy('Done'))),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -1015,6 +1392,8 @@ class _AttachPreview extends StatelessWidget {
       'video' => Icons.videocam_outlined,
       'circle' => Icons.radio_button_checked,
       'voice' => Icons.mic_none,
+      'audio' => Icons.audiotrack,
+      'forward' => Icons.shortcut,
       _ => Icons.insert_drive_file_outlined,
     };
     return Container(
@@ -1067,11 +1446,15 @@ class _Bubble extends StatelessWidget {
     required this.picked,
     required this.hide,
     required this.playingVoice,
+    required this.play,
+    required this.playingCircle,
     this.onPress,
     this.onHold,
     this.onCancel,
     this.onOpen,
     this.onVoice,
+    this.onSeek,
+    this.onCircle,
     this.onFile,
   });
   // onOpen receives the tapped photo, video, or circle.
@@ -1081,11 +1464,15 @@ class _Bubble extends StatelessWidget {
   final bool picked;
   final bool hide;
   final String? playingVoice;
+  final PlayMark play;
+  final String? playingCircle;
   final VoidCallback? onPress;
   final VoidCallback? onHold;
   final VoidCallback? onCancel;
   final void Function(ChatPart part)? onOpen;
   final Future<void> Function(ChatPart part)? onVoice;
+  final Future<void> Function(ChatPart part, double turn)? onSeek;
+  final void Function(String id)? onCircle;
   final Future<void> Function(ChatPart part)? onFile;
 
   @override
@@ -1133,10 +1520,11 @@ class _Bubble extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (kind == 'sticker') StickerMark(id: text, onInk: mine),
-                        if (kind == 'image' || kind == 'bundle') _BundleBody(parts: parts, media: media, mine: mine, playingVoice: playingVoice, onOpen: onOpen, onVoice: onVoice, onFile: onFile),
+                        if (kind == 'image' || kind == 'bundle') _BundleBody(parts: parts, media: media, mine: mine, playingVoice: playingVoice, play: play, playingCircle: playingCircle, onOpen: onOpen, onVoice: onVoice, onSeek: onSeek, onCircle: onCircle, onFile: onFile),
                         if ((kind == 'bundle' || kind == 'image') && text.isNotEmpty) Text(text),
                         if (kind != 'sticker' && kind != 'image' && kind != 'bundle') Text(text),
                         const SizedBox(height: 4),
+                        Text(noteTime((message['at'] as num?)?.toInt() ?? 0), style: TextStyle(color: foreground, fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()])),
                         if (mine)
                           Row(
                             mainAxisSize: MainAxisSize.min,
@@ -1174,13 +1562,29 @@ class _Bubble extends StatelessWidget {
 }
 
 class _BundleBody extends StatelessWidget {
-  const _BundleBody({required this.parts, required this.media, required this.mine, required this.playingVoice, this.onOpen, this.onVoice, this.onFile});
+  const _BundleBody({
+    required this.parts,
+    required this.media,
+    required this.mine,
+    required this.playingVoice,
+    required this.play,
+    required this.playingCircle,
+    this.onOpen,
+    this.onVoice,
+    this.onSeek,
+    this.onCircle,
+    this.onFile,
+  });
   final List<ChatPart> parts;
   final Future<File?> Function(ChatPart part) media;
   final bool mine;
   final String? playingVoice;
+  final PlayMark play;
+  final String? playingCircle;
   final void Function(ChatPart part)? onOpen;
   final Future<void> Function(ChatPart part)? onVoice;
+  final Future<void> Function(ChatPart part, double turn)? onSeek;
+  final void Function(String id)? onCircle;
   final Future<void> Function(ChatPart part)? onFile;
 
   @override
@@ -1207,16 +1611,14 @@ class _BundleBody extends StatelessWidget {
           if (part.kind == 'circle')
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: SizedBox(
-                width: 168,
-                height: 168,
-                child: _PartThumb(part: part, media: media, circle: true, onOpen: onOpen == null ? null : () => onOpen!(part)),
-              ),
+              child: _CircleLoader(part: part, media: media, mine: mine, active: playingCircle == part.id, onClaim: onCircle == null ? null : () => onCircle!(part.id)),
             )
-          else if (part.kind == 'voice')
-            _VoiceLoader(part: part, media: media, mine: mine, playingVoice: playingVoice, onVoice: onVoice)
+          else if (part.kind == 'voice' || part.kind == 'audio')
+            _VoiceLoader(part: part, media: media, mine: mine, play: play, onVoice: onVoice, onSeek: onSeek)
           else if (part.kind == 'file')
-            FileRow(name: part.name, mine: mine, onOpen: onFile == null ? null : () => onFile!(part)),
+            FileRow(name: part.name, mine: mine, onOpen: onFile == null ? null : () => onFile!(part))
+          else if (part.kind == 'forward')
+            _ForwardLoader(part: part, media: media, mine: mine),
       ],
     );
   }
@@ -1235,11 +1637,10 @@ Future<Uint8List?> _thumb(ChatPart part, File file) {
 }
 
 class _PartThumb extends StatelessWidget {
-  const _PartThumb({required this.part, required this.media, this.onOpen, this.circle = false});
+  const _PartThumb({required this.part, required this.media, this.onOpen});
   final ChatPart part;
   final Future<File?> Function(ChatPart part) media;
   final VoidCallback? onOpen;
-  final bool circle;
 
   @override
   Widget build(BuildContext context) {
@@ -1248,11 +1649,11 @@ class _PartThumb extends StatelessWidget {
       builder: (context, snapshot) {
         final file = snapshot.data;
         if (file == null || part.kind == 'photo') {
-          return MediaThumb(file: file, kind: part.kind, onOpen: onOpen, circle: circle);
+          return MediaThumb(file: file, kind: part.kind, onOpen: onOpen);
         }
         return FutureBuilder<Uint8List?>(
           future: _thumb(part, file),
-          builder: (context, thumb) => MediaThumb(file: file, kind: part.kind, onOpen: onOpen, circle: circle, thumb: thumb.data),
+          builder: (context, thumb) => MediaThumb(file: file, kind: part.kind, onOpen: onOpen, thumb: thumb.data),
         );
       },
     );
@@ -1260,25 +1661,140 @@ class _PartThumb extends StatelessWidget {
 }
 
 class _VoiceLoader extends StatelessWidget {
-  const _VoiceLoader({required this.part, required this.media, required this.mine, required this.playingVoice, this.onVoice});
+  const _VoiceLoader({required this.part, required this.media, required this.mine, required this.play, this.onVoice, this.onSeek});
   final ChatPart part;
   final Future<File?> Function(ChatPart part) media;
   final bool mine;
-  final String? playingVoice;
+  final PlayMark play;
   final Future<void> Function(ChatPart part)? onVoice;
+  final Future<void> Function(ChatPart part, double turn)? onSeek;
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<File?>(
       future: media(part),
-      builder: (context, snapshot) => VoiceBar(
+      builder: (context, snapshot) {
+        final file = snapshot.data;
+        final bytes = file != null && file.existsSync() ? file.lengthSync() : 0;
+        return VoiceBar(
+          file: file,
+          secs: part.secs,
+          bytes: bytes,
+          mine: mine,
+          play: play,
+          id: part.id,
+          name: part.kind == 'audio' ? part.name : '',
+          straight: part.kind == 'audio',
+          onPlay: () => onVoice?.call(part),
+          onSeek: (turn) => onSeek?.call(part, turn),
+        );
+      },
+    );
+  }
+}
+
+class _CircleLoader extends StatelessWidget {
+  const _CircleLoader({required this.part, required this.media, required this.mine, required this.active, this.onClaim});
+  final ChatPart part;
+  final Future<File?> Function(ChatPart part) media;
+  final bool mine;
+  final bool active;
+  final VoidCallback? onClaim;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File?>(
+      future: media(part),
+      builder: (context, snapshot) => CirclePlayer(
         file: snapshot.data,
         secs: part.secs,
         mine: mine,
-        playingId: playingVoice,
-        id: part.id,
-        onPlay: () => onVoice?.call(part),
+        active: active,
+        onClaim: onClaim ?? () {},
       ),
     );
   }
+}
+
+class _ForwardLoader extends StatelessWidget {
+  const _ForwardLoader({required this.part, required this.media, required this.mine});
+  final ChatPart part;
+  final Future<File?> Function(ChatPart part) media;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = mine ? ink : lime;
+    return FutureBuilder<File?>(
+      future: media(part),
+      builder: (context, snapshot) {
+        final file = snapshot.data;
+        if (file == null) return const SizedBox(height: 24, child: LuarMotion(size: 16));
+        return FutureBuilder<Uint8List>(
+          future: file.readAsBytes(),
+          builder: (context, text) {
+            final lines = _forwardLines(text.data);
+            return Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+              decoration: BoxDecoration(border: Border(left: BorderSide(color: color, width: 2))),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(uiCopy('Forwarded'), style: TextStyle(color: color, fontSize: 12)),
+                  for (final line in lines)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(line, style: TextStyle(color: color, fontSize: 14)),
+                    ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+List<String> _forwardLines(Uint8List? raw) {
+  if (raw == null || raw.length < 10) return const [];
+  if (raw[0] != 0x4c || raw[1] != 0x46 || raw[2] != 0x31) return const [];
+  final data = ByteData.sublistView(raw);
+  final textLen = data.getUint32(4, Endian.little);
+  if (raw.length < 10 + textLen) return const [];
+  final lines = <String>[];
+  final own = utf8.decode(raw.sublist(8, 8 + textLen), allowMalformed: true).trim();
+  if (own.isNotEmpty) lines.add(own);
+  final count = data.getUint16(8 + textLen, Endian.little);
+  var at = 10 + textLen;
+  for (var i = 0; i < count && at + 5 <= raw.length; i++) {
+    final kind = raw[at];
+    final len = data.getUint32(at + 1, Endian.little);
+    at += 5;
+    if (at + len > raw.length) break;
+    final body = raw.sublist(at, at + len);
+    at += len;
+    if (kind == 1) {
+      final line = utf8.decode(body, allowMalformed: true).trim();
+      if (line.isNotEmpty) lines.add(line);
+    } else if (kind == 6) {
+      lines.add(_bundleLine(body));
+    }
+  }
+  return lines;
+}
+
+String _bundleLine(Uint8List body) {
+  if (body.length >= 4 && body[0] == 0x4c && body[1] == 0x42) {
+    final data = ByteData.sublistView(body);
+    final textLen = data.getUint32(4, Endian.little);
+    if (body.length >= 8 + textLen) {
+      final text = utf8.decode(body.sublist(8, 8 + textLen), allowMalformed: true).trim();
+      if (text.isNotEmpty) return text;
+    }
+    return uiCopy('Forwarded attachments');
+  }
+  return uiCopy('Forwarded attachments');
 }

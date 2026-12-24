@@ -157,6 +157,61 @@ String whenLabel(int secs) {
   return '${at.day} ${months[at.month - 1]} $hh:$mm';
 }
 
+/// Local receive or send time kept on this phone. Empty when the stamp is missing.
+String noteTime(int secs) {
+  if (secs <= 0) return '';
+  final at = DateTime.fromMillisecondsSinceEpoch(secs * 1000).toLocal();
+  final hh = at.hour.toString().padLeft(2, '0');
+  final mm = at.minute.toString().padLeft(2, '0');
+  return '$hh:$mm';
+}
+
+class WhenSpan {
+  const WhenSpan(this.from, this.to);
+  final int from;
+  final int to;
+}
+
+/// `dd.mm.yy` or `dd.mm.yy hh:mm`. A day covers that whole local day.
+/// Returns null when the text is not a date. Throws nothing; the caller checks the range.
+WhenSpan? parseWhen(String raw) {
+  final text = raw.trim();
+  final match = RegExp(r'^(\d{2})\.(\d{2})\.(\d{2}|\d{4})(?:\s+(\d{2}):(\d{2}))?$').firstMatch(text);
+  if (match == null) return null;
+  final day = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  var year = int.parse(match.group(3)!);
+  if (year < 100) year += 2000;
+  final hour = match.group(4) == null ? 0 : int.parse(match.group(4)!);
+  final minute = match.group(5) == null ? 0 : int.parse(match.group(5)!);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  final start = DateTime(year, month, day, hour, minute);
+  if (start.year != year || start.month != month || start.day != day) return null;
+  final from = start.millisecondsSinceEpoch ~/ 1000;
+  final to = match.group(4) == null
+      ? DateTime(year, month, day, 23, 59, 59).millisecondsSinceEpoch ~/ 1000
+      : from + 59;
+  return WhenSpan(from, to);
+}
+
+String? whenProblem(WhenSpan span, {required int born, required int now}) {
+  if (span.from > now || span.to > now && span.from > now) return 'That time has not happened yet.';
+  if (span.from > now) return 'That time has not happened yet.';
+  if (born > 0 && span.to < born) return 'That time is older than this chat.';
+  return null;
+}
+
+bool looksLikeAudio(String name) {
+  final lower = name.toLowerCase();
+  return lower.endsWith('.mp3') ||
+      lower.endsWith('.m4a') ||
+      lower.endsWith('.aac') ||
+      lower.endsWith('.ogg') ||
+      lower.endsWith('.opus') ||
+      lower.endsWith('.wav') ||
+      lower.endsWith('.flac');
+}
+
 String clockLabel(int secs) {
   final safe = secs < 0 ? 0 : secs;
   final mm = (safe ~/ 60).toString();

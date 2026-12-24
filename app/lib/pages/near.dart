@@ -18,9 +18,11 @@ import 'chat.dart';
 enum _Phase { opening, radio, browse, waiting, incoming, sizing, generating, notice }
 
 class NearPage extends StatefulWidget {
-  const NearPage({super.key, required this.session, this.conv = ''});
+  const NearPage({super.key, required this.session, this.conv = '', this.peer = '', this.floor = 0});
   final Session session;
   final String conv;
+  final String peer;
+  final int floor;
 
   @override
   State<NearPage> createState() => _NearPageState();
@@ -159,9 +161,15 @@ class _NearPageState extends State<NearPage> {
         });
       case NearPeers(:final peers):
         if (phase == _Phase.browse || phase == _Phase.opening) {
+          final want = widget.peer.trim().toLowerCase();
+          final shown = want.isEmpty ? peers : peers.where((peer) => peer.name.trim().toLowerCase() == want).toList();
           setState(() {
-            this.peers = peers;
-            if (peers.isNotEmpty) hint = '';
+            this.peers = shown;
+            if (shown.isNotEmpty) {
+              hint = '';
+            } else if (want.isNotEmpty) {
+              hint = 'Looking for $want nearby.';
+            }
           });
         }
       case NearHint(:final text):
@@ -169,6 +177,13 @@ class _NearPageState extends State<NearPage> {
       case NearHelloEvent(:final nick, :final ceiling, :final conv):
         peerName = nick.isEmpty ? 'luar' : nick;
         peerCeiling = ceiling;
+        if (widget.conv.isNotEmpty) {
+          final incoming = conv.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+          if (incoming != widget.conv && conv.any((byte) => byte != 0)) {
+            _stop('That phone is meeting for a different chat.');
+            return;
+          }
+        }
         if (_convEmpty()) {
           convBytes.setAll(0, conv);
         }
@@ -195,7 +210,7 @@ class _NearPageState extends State<NearPage> {
     switch (message) {
       case AcceptMsg(:final nick, :final ceiling):
         if (nick.isNotEmpty) peerName = nick;
-        _enterSizing(ceiling);
+        unawaited(_enterSizing(ceiling));
       case DeclineMsg():
         unawaited(_backToPhones());
       case BusyMsg():
@@ -247,7 +262,7 @@ class _NearPageState extends State<NearPage> {
   Future<void> _accept() async {
     role = 1;
     await link.accept(nick: nick, ceiling: localCeiling);
-    _enterSizing(peerCeiling);
+    unawaited(_enterSizing(peerCeiling));
   }
 
   Future<void> _decline() async {
@@ -257,14 +272,49 @@ class _NearPageState extends State<NearPage> {
     setState(() => phase = _Phase.browse);
   }
 
-  void _enterSizing(int remoteCeiling) {
+  Future<void> _enterSizing(int remoteCeiling) async {
     final maxBytes = localCeiling < remoteCeiling ? localCeiling : remoteCeiling;
     if (maxBytes < meetingPair) {
       _stop('These phones do not have room for a pad. Free some space on the smaller phone.');
       return;
     }
+    var floor = widget.floor;
+    final id = _convHex();
+    if (id.isNotEmpty) {
+      final reply = await widget.session.command({'op': 'messages', 'conv': id, 'limit': 1});
+      if (!mounted) return;
+      if (reply['ok'] != true) {
+        _stop('This phone does not have that chat.');
+        return;
+      }
+      final balance = reply['balance'];
+      if (balance is Map) floor = (balance['cap'] as num?)?.toInt() ?? floor;
+    } else {
+      final list = await widget.session.command({'op': 'list'});
+      if (!mounted) return;
+      final raw = list['chats'];
+      final want = peerName.trim().toLowerCase();
+      if (raw is List && want.isNotEmpty) {
+        for (final item in raw.whereType<Map>()) {
+          final name = '${item['name'] ?? ''}'.trim().toLowerCase();
+          final peer = '${item['peer'] ?? ''}'.trim().toLowerCase();
+          if (name == want || peer == want) {
+            _stop('You already have a chat with this phone. Open it and add luarzinho there.');
+            return;
+          }
+        }
+      }
+    }
     mine = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
-    agree = NearAgree(size: defaultMeeting(maxBytes), maxBytes: maxBytes);
+    final room = floor > 0 ? (maxBytes - floor) : maxBytes;
+    if (floor > 0 && room < meetingPair) {
+      _stop('These phones do not have room to add luarzinho.');
+      return;
+    }
+    final ceiling = room < meetingPair ? maxBytes : room;
+    var size = defaultMeeting(ceiling);
+    if (size > ceiling) size = snapMeeting(ceiling, ceiling);
+    agree = NearAgree(size: size, maxBytes: ceiling, floor: floor);
     widget.session.setMeeting(true);
     repeat = null;
     setState(() => phase = _Phase.sizing);
@@ -632,7 +682,9 @@ class _NearPageState extends State<NearPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(bytesLabel(agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              if (agree.floor > 0) Text(uiCopy('Already ${bytesLabel(agree.floor)}'), style: const TextStyle(fontSize: 14)),
+              Text(bytesLabel(agree.floor + agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              if (agree.floor > 0) Text(uiCopy('Adding ${bytesLabel(agree.size)}'), style: const TextStyle(fontSize: 14)),
               const SizedBox(height: 28),
               if (generating) LuarMotion(size: 36, label: uiCopy('Sharing the pad'))
               else if (agree.mark == NearMark.theyLocked) ...[

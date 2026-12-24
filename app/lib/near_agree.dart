@@ -5,15 +5,17 @@ enum NearMark { sizing, iLocked, theyLocked, generating }
 enum NearOut { none, size, lock, unlock, commit }
 
 class NearAgree {
-  const NearAgree({required this.size, required this.maxBytes, this.mark = NearMark.sizing});
+  const NearAgree({required this.size, required this.maxBytes, this.mark = NearMark.sizing, this.floor = 0});
   final int size;
   final int maxBytes;
   final NearMark mark;
+  /// Bytes this chat already holds. The slider cannot go under this amount.
+  final int floor;
 
   bool get frozen => mark != NearMark.sizing;
 
   NearAgree copy({int? size, NearMark? mark}) {
-    return NearAgree(size: size ?? this.size, maxBytes: maxBytes, mark: mark ?? this.mark);
+    return NearAgree(size: size ?? this.size, maxBytes: maxBytes, mark: mark ?? this.mark, floor: floor);
   }
 }
 

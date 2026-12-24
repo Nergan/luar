@@ -40,8 +40,12 @@ pub const PART_VIDEO: u8 = 2;
 pub const PART_VOICE: u8 = 3;
 pub const PART_CIRCLE: u8 = 4;
 pub const PART_FILE: u8 = 5;
+pub const PART_AUDIO: u8 = 6;
+pub const PART_FORWARD: u8 = 7;
 pub const PART_NAME_MAX: usize = 120;
 const BUNDLE_V2: &[u8; 4] = b"LB2\0";
+const FORWARD_V1: &[u8; 4] = b"LF1\0";
+const FORWARD_DEPTH: u8 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundlePart {
@@ -96,7 +100,7 @@ pub fn part_limit(kind: u8) -> usize {
     match kind {
         PART_PHOTO => 1_500_000,
         PART_VOICE => 800_000,
-        PART_VIDEO | PART_CIRCLE | PART_FILE => BUNDLE_MAX_BYTES,
+        PART_VIDEO | PART_CIRCLE | PART_FILE | PART_AUDIO | PART_FORWARD => BUNDLE_MAX_BYTES,
         _ => 0,
     }
 }
@@ -108,6 +112,8 @@ pub fn part_name(kind: u8) -> &'static str {
         PART_VOICE => "voice",
         PART_CIRCLE => "circle",
         PART_FILE => "file",
+        PART_AUDIO => "audio",
+        PART_FORWARD => "forward",
         _ => "file",
     }
 }
@@ -119,6 +125,8 @@ pub fn part_kind(name: &str) -> Option<u8> {
         "voice" => Some(PART_VOICE),
         "circle" => Some(PART_CIRCLE),
         "file" => Some(PART_FILE),
+        "audio" => Some(PART_AUDIO),
+        "forward" => Some(PART_FORWARD),
         _ => None,
     }
 }
@@ -155,7 +163,108 @@ fn check_part(part: &BundlePart) -> Result<(), String> {
     if part.secs > 3600 {
         return Err("That recording is too long.".into());
     }
+    if part.kind == PART_FORWARD {
+        decode_forward(&part.bytes, 1)?;
+    }
     Ok(())
+}
+
+/// Nested notes inside one forwarded message. The original sender is not stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardNote {
+    pub kind: u8,
+    pub body: Vec<u8>,
+}
+
+pub fn encode_forward(text: &str, notes: &[ForwardNote]) -> Result<Vec<u8>, String> {
+    if notes.is_empty() {
+        return Err("A forwarded message needs at least one note.".into());
+    }
+    if notes.len() > 40 {
+        return Err("Keep a forward to forty notes.".into());
+    }
+    let text_bytes = text.as_bytes();
+    if text_bytes.len() > 4_000 {
+        return Err("This note is too large for one send.".into());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(FORWARD_V1);
+    out.extend_from_slice(&(text_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(text_bytes);
+    out.extend_from_slice(&(notes.len() as u16).to_le_bytes());
+    for note in notes {
+        if note.kind != KIND_TEXT && note.kind != KIND_BUNDLE {
+            return Err("That forwarded note cannot travel.".into());
+        }
+        if note.body.is_empty() || note.body.len() > BUNDLE_MAX_BYTES {
+            return Err("That forwarded note is too large for one send.".into());
+        }
+        if note.kind == KIND_TEXT && std::str::from_utf8(&note.body).is_err() {
+            return Err("Text notes have to be UTF-8.".into());
+        }
+        if note.kind == KIND_BUNDLE {
+            decode_bundle(&note.body)?;
+        }
+        out.push(note.kind);
+        out.extend_from_slice(&(note.body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&note.body);
+    }
+    if out.len() > BUNDLE_MAX_BYTES {
+        return Err("Those forwarded notes together are too large for one send.".into());
+    }
+    decode_forward(&out, 1)?;
+    Ok(out)
+}
+
+pub fn decode_forward(body: &[u8], depth: u8) -> Result<(String, Vec<ForwardNote>), String> {
+    if depth > FORWARD_DEPTH {
+        return Err("That forward is nested too deeply.".into());
+    }
+    if body.len() < 10 || &body[..4] != FORWARD_V1 {
+        return Err("That forwarded message is cut off.".into());
+    }
+    let text_len = u32::from_le_bytes(body[4..8].try_into().unwrap()) as usize;
+    if text_len > 4_000 || body.len() < 10 + text_len {
+        return Err("That forwarded message is cut off.".into());
+    }
+    let text = String::from_utf8(body[8..8 + text_len].to_vec()).map_err(|_| "Text notes have to be UTF-8.".to_string())?;
+    let count = u16::from_le_bytes(body[8 + text_len..10 + text_len].try_into().unwrap()) as usize;
+    if count == 0 || count > 40 {
+        return Err("That forwarded message has the wrong number of notes.".into());
+    }
+    let mut at = 10 + text_len;
+    let mut notes = Vec::with_capacity(count);
+    for _ in 0..count {
+        if body.len() < at + 5 {
+            return Err("That forwarded message is cut off.".into());
+        }
+        let kind = body[at];
+        at += 1;
+        let len = u32::from_le_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        if len == 0 || body.len() < at + len {
+            return Err("That forwarded message is cut off.".into());
+        }
+        let note_body = body[at..at + len].to_vec();
+        at += len;
+        if kind == KIND_TEXT {
+            std::str::from_utf8(&note_body).map_err(|_| "Text notes have to be UTF-8.".to_string())?;
+        } else if kind == KIND_BUNDLE {
+            let (_, parts) = decode_bundle(&note_body)?;
+            for part in parts {
+                if part.kind == PART_FORWARD {
+                    decode_forward(&part.bytes, depth + 1)?;
+                }
+            }
+        } else {
+            return Err("That forwarded note cannot travel.".into());
+        }
+        notes.push(ForwardNote { kind, body: note_body });
+    }
+    if at != body.len() {
+        return Err("That forwarded message has extra bytes.".into());
+    }
+    Ok((text, notes))
 }
 
 /// One composed message: optional text, then typed parts in the order the person set.
@@ -551,12 +660,34 @@ mod tests {
             BundlePart { kind: PART_VOICE, name: String::new(), secs: 2, bytes: vec![6] },
             BundlePart { kind: PART_CIRCLE, name: String::new(), secs: 3, bytes: vec![7, 8] },
             BundlePart { kind: PART_FILE, name: "notes.pdf".into(), secs: 0, bytes: vec![9, 9] },
+            BundlePart { kind: PART_AUDIO, name: "song.mp3".into(), secs: 12, bytes: vec![4, 4] },
         ];
         let packed = encode_bundle("see these", &parts).unwrap();
         let (text, back) = decode_bundle(&packed).unwrap();
         assert_eq!(text, "see these");
         assert_eq!(back, parts);
         assert!(mail_fits_body(packed.len()));
+    }
+
+    #[test]
+    fn a_forward_keeps_nested_notes_without_a_sender() {
+        let inner = encode_bundle("hello", &[photo_part(vec![1, 2, 3])]).unwrap();
+        let packed = encode_forward("", &[
+            ForwardNote { kind: KIND_TEXT, body: b"one".to_vec() },
+            ForwardNote { kind: KIND_BUNDLE, body: inner },
+        ]).unwrap();
+        let (text, notes) = decode_forward(&packed, 1).unwrap();
+        assert_eq!(text, "");
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].body, b"one");
+        let again = encode_forward("more", &[ForwardNote { kind: KIND_BUNDLE, body: encode_bundle("", &[BundlePart {
+            kind: PART_FORWARD,
+            name: String::new(),
+            secs: 0,
+            bytes: packed,
+        }]).unwrap() }]).unwrap();
+        let (_, nested) = decode_forward(&again, 1).unwrap();
+        assert_eq!(nested.len(), 1);
     }
 
     #[test]
