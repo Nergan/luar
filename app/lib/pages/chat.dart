@@ -1115,10 +1115,13 @@ class _ChatPageState extends State<ChatPage> {
         barrierColor: ink,
         builder: (context) => GestureDetector(
           onTap: () => Navigator.pop(context),
+          behavior: HitTestBehavior.opaque,
           child: Material(
             color: const Color(0x00000000),
-            child: Center(
-              child: CirclePlayer(file: file, secs: shot.secs, mine: false, active: true, onClaim: () {}, speed: _speed, onSpeed: _cycleSpeed),
+            child: SizedBox.expand(
+              child: Center(
+                child: CirclePlayer(file: file, secs: shot.secs, mine: false, active: true, onClaim: () {}, speed: _speed, onSpeed: _cycleSpeed),
+              ),
             ),
           ),
         ),

@@ -136,8 +136,9 @@ class PadMsg extends NearMsg {
 }
 
 class PadAck extends NearMsg {
-  PadAck(this.got);
+  PadAck(this.got, {this.epoch = 0});
   final int got;
+  final int epoch;
 }
 
 class BusyMsg extends NearMsg {}
@@ -192,7 +193,10 @@ Uint8List padFrame(int offset, List<int> bytes, {int epoch = 0}) {
   return _typed(15, <int>[epoch & 0xff, ..._u32(offset), ...bytes]);
 }
 
-Uint8List padAckFrame(int got) => _typed(12, _u32(got));
+Uint8List padAckFrame(int got, {int epoch = 0}) {
+  if (epoch <= 0) return _typed(12, _u32(got));
+  return _typed(16, <int>[epoch & 0xff, ..._u32(got)]);
+}
 
 Uint8List enoughFrame() => Uint8List.fromList([13]);
 
@@ -243,6 +247,9 @@ NearMsg? decodeNear(Uint8List bytes) {
     case 12:
       if (bytes.length < 5) return null;
       return PadAck(_u32at(bytes, 1));
+    case 16:
+      if (bytes.length < 6) return null;
+      return PadAck(_u32at(bytes, 2), epoch: bytes[1]);
     case 13:
       return EnoughMsg();
     case 14:

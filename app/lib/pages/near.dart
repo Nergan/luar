@@ -84,6 +84,7 @@ class _NearPageState extends State<NearPage> {
   bool holdPump = false;
   bool toldKeep = false;
   bool cutApplied = false;
+  bool shortened = false;
   int padEpoch = 0;
   int generated = 0;
   int headerLen = 0;
@@ -99,7 +100,7 @@ class _NearPageState extends State<NearPage> {
         return;
       }
       if (role == 1 && phase == _Phase.generating) {
-        unawaited(link.send(padAckFrame(gotStream)));
+        unawaited(link.send(padAckFrame(gotStream, epoch: padEpoch)));
       }
       if (phase == _Phase.generating && localEnough && !cutting) {
         unawaited(link.sendUrgent(enoughFrame()));
@@ -250,12 +251,15 @@ class _NearPageState extends State<NearPage> {
       case PadMsg(:final offset, :final bytes, :final epoch):
         if (epoch != padEpoch) return;
         unawaited(_takePad(offset, bytes));
-      case PadAck(:final got):
+      case PadAck(:final got, :final epoch):
+        if (epoch != padEpoch) return;
         if (role == 0 && holdPump) {
           if (got == 0) {
             holdPump = false;
+            cutting = false;
             gotStream = 0;
             sentStream = 0;
+            debugPrint('luar enough resume epoch=$padEpoch');
             if (!sending) unawaited(_pump());
           }
           return;
@@ -633,7 +637,7 @@ class _NearPageState extends State<NearPage> {
     final now = DateTime.now();
     if (step['done'] == true || now.difference(_ackAt).inMilliseconds >= 40) {
       _ackAt = now;
-      unawaited(link.send(padAckFrame(gotStream)));
+      unawaited(link.send(padAckFrame(gotStream, epoch: padEpoch)));
     }
     if (step['done'] != true) return;
     localHash = base64Decode('${step['hash_b64']}');
@@ -744,7 +748,7 @@ class _NearPageState extends State<NearPage> {
   }
 
   Future<bool> _maybeCut() async {
-    if (!localEnough || !remoteEnough || cutting || role != 0 || phase != _Phase.generating) return false;
+    if (!localEnough || !remoteEnough || cutting || shortened || role != 0 || phase != _Phase.generating) return false;
     if (saved || committing) return false;
     final kept = _keptNow();
     if (kept < meetingPair) return false;
@@ -776,6 +780,8 @@ class _NearPageState extends State<NearPage> {
     gotStream = 0;
     padEpoch = (padEpoch + 1) & 0xff;
     holdPump = true;
+    shortened = true;
+    debugPrint('luar enough cut kept=$kept epoch=$padEpoch generated=$generated');
     if (mounted) setState(() {});
     return true;
   }
@@ -793,7 +799,7 @@ class _NearPageState extends State<NearPage> {
       return;
     }
     if (cutApplied && bytes == agree.size) {
-      unawaited(link.sendUrgent(padAckFrame(0)));
+      unawaited(link.sendUrgent(padAckFrame(gotStream, epoch: padEpoch)));
       return;
     }
     final cut = await widget.session.command({'op': 'meet_cut', 'size': bytes});
@@ -814,7 +820,8 @@ class _NearPageState extends State<NearPage> {
     _earlyPad.clear();
     _padInboxAt = null;
     _padInbox.clear();
-    unawaited(link.sendUrgent(padAckFrame(0)));
+    debugPrint('luar enough kept bytes=$bytes epoch=$padEpoch');
+    unawaited(link.sendUrgent(padAckFrame(0, epoch: padEpoch)));
     if (mounted) setState(() {});
   }
 

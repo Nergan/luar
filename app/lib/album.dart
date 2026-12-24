@@ -577,6 +577,7 @@ class _CirclePlayerState extends State<CirclePlayer> with SingleTickerProviderSt
     final progress = total.inMilliseconds <= 0 ? 0.0 : (position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
     final shown = video != null && _ready ? position.inSeconds : widget.secs;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(

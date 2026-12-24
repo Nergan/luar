@@ -404,6 +404,20 @@ void main() {
     expect(find.text('kept'), findsOneWidget);
   });
 
+  testWidgets('a circle on a tall screen stays in the middle', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: SizedBox.expand(
+        child: Center(
+          child: CirclePlayer(file: null, secs: 3, mine: false, active: true, onClaim: () {}),
+        ),
+      ),
+    ));
+    final circle = tester.getRect(find.byWidgetPredicate((widget) => widget is SizedBox && widget.width == 196 && widget.height == 196));
+    final screen = tester.getSize(find.byType(MaterialApp));
+    expect(circle.center.dy, closeTo(screen.height / 2, 36));
+    expect(circle.top, greaterThan(80));
+  });
+
   testWidgets('a swapped list keeps a bounded height', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
