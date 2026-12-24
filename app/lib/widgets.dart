@@ -783,12 +783,14 @@ class BorderDial extends StatefulWidget {
     required this.progress,
     required this.maxBytes,
     required this.child,
+    this.floor = 0,
     this.live = false,
     this.frame = false,
     this.onChanged,
   });
   final double progress;
   final int maxBytes;
+  final int floor;
   final Widget child;
   final bool live;
   final bool frame;
@@ -872,10 +874,9 @@ class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateM
         final metric = loop.computeMetrics().isEmpty ? null : loop.computeMetrics().first;
         final marks = <Widget>[];
         if (live && metric != null && maxBytes >= meetingPair) {
-          final span = (maxBytes - meetingPair).toDouble();
           for (final tick in padTicks(maxBytes)) {
             if (tick < meetingPair) continue;
-            final t = span <= 0 ? 0.0 : ((tick - meetingPair) / span).clamp(0.0, 1.0);
+            final t = dialFraction(floor: widget.floor, size: tick, maxBytes: maxBytes);
             final point = metric.getTangentForOffset(_along(metric.length, t))?.position;
             if (point == null) continue;
             marks.add(Positioned(
@@ -907,7 +908,7 @@ class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateM
           children: [
             CustomPaint(painter: _DialPainter(_shown, padding, widget.frame), child: const SizedBox.expand()),
             widget.child,
-            if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, onChanged: onChanged, onFraction: _drag, onRelease: _release),
+            if (onChanged != null) _EdgeSlide(padding: padding, maxBytes: maxBytes, floor: widget.floor, onChanged: onChanged, onFraction: _drag, onRelease: _release),
             ...marks,
           ],
         );
@@ -974,21 +975,23 @@ class _DialPainter extends CustomPainter {
 
 /// A finger on the rounded edge. The center of the screen is left for the buttons.
 class _EdgeSlide extends LeafRenderObjectWidget {
-  const _EdgeSlide({required this.padding, required this.maxBytes, required this.onChanged, required this.onFraction, required this.onRelease});
+  const _EdgeSlide({required this.padding, required this.maxBytes, required this.floor, required this.onChanged, required this.onFraction, required this.onRelease});
   final EdgeInsets padding;
   final int maxBytes;
+  final int floor;
   final ValueChanged<int> onChanged;
   final ValueChanged<double> onFraction;
   final VoidCallback onRelease;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _EdgeSlideBox(padding, maxBytes, onChanged, onFraction, onRelease);
+  RenderObject createRenderObject(BuildContext context) => _EdgeSlideBox(padding, maxBytes, floor, onChanged, onFraction, onRelease);
 
   @override
   void updateRenderObject(BuildContext context, _EdgeSlideBox renderObject) {
     renderObject
       ..padding = padding
       ..maxBytes = maxBytes
+      ..floor = floor
       ..onChanged = onChanged
       ..onFraction = onFraction
       ..onRelease = onRelease;
@@ -996,9 +999,10 @@ class _EdgeSlide extends LeafRenderObjectWidget {
 }
 
 class _EdgeSlideBox extends RenderBox {
-  _EdgeSlideBox(this._padding, this._maxBytes, this._onChanged, this._onFraction, this._onRelease);
+  _EdgeSlideBox(this._padding, this._maxBytes, this._floor, this._onChanged, this._onFraction, this._onRelease);
   EdgeInsets _padding;
   int _maxBytes;
+  int _floor;
   ValueChanged<int> _onChanged;
   ValueChanged<double> _onFraction;
   VoidCallback _onRelease;
@@ -1013,6 +1017,10 @@ class _EdgeSlideBox extends RenderBox {
 
   set maxBytes(int value) {
     _maxBytes = value;
+  }
+
+  set floor(int value) {
+    _floor = value;
   }
 
   set onChanged(ValueChanged<int> value) {
@@ -1079,8 +1087,7 @@ class _EdgeSlideBox extends RenderBox {
     }
     if (best > 64) return;
     _onFraction(chosen);
-    final raw = meetingPair + chosen * (_maxBytes - meetingPair);
-    final snapped = snapMeeting(raw.round(), _maxBytes);
+    final snapped = dialSize(fraction: chosen, floor: _floor, maxBytes: _maxBytes);
     if (snapped == _reported) return;
     _reported = snapped;
     _onChanged(snapped);

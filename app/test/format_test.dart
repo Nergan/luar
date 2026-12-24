@@ -63,6 +63,19 @@ void main() {
     expect(bytesLabel(5 * 1024 * 1024), '5 mb');
   });
 
+  test('the meeting ring puts a mark where the fill ends', () {
+    const floor = 512 * 1024;
+    const maxBytes = 8 * 1024 * 1024;
+    const tick = 2 * 1024 * 1024;
+    final at = dialFraction(floor: floor, size: tick, maxBytes: maxBytes);
+    expect(dialSize(fraction: at, floor: floor, maxBytes: maxBytes), tick);
+    expect(dialSize(fraction: 0, floor: floor, maxBytes: maxBytes), meetingPair);
+    expect(
+      dialFraction(floor: 0, size: 4 * 1024 * 1024, maxBytes: 25 * 1024 * 1024),
+      closeTo((4 * 1024 * 1024) / (25 * 1024 * 1024), 0.0001),
+    );
+  });
+
   test('custom sizes snap to pairs of blocks', () {
     expect(snapSize('0.3'), 256 * 1024);
     expect(snapSize('0.1'), isNull);

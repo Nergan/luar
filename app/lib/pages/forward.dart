@@ -227,7 +227,7 @@ class _ForwardPageState extends State<ForwardPage> {
                                       },
                                     )
                                   : Text('${chat['name']}'),
-                              subtitle: Text(uiCopy('costs ${notesLabel(cost)}, ${notesLabel(left < 0 ? 0 : left)} left')),
+                              subtitle: Text('❍ costs ${groupedCount(cost)} · left ${groupedCount(left < 0 ? 0 : left)}'),
                               trailing: Icon(on ? Icons.check_circle : Icons.circle_outlined, color: lime),
                               onTap: enough || on
                                   ? () {
@@ -291,7 +291,7 @@ class _MyselfMark extends StatelessWidget {
             style: TextStyle(
               color: lime,
               fontSize: 16,
-              decoration: mine ? TextDecoration.underline : TextDecoration.none,
+              decoration: mine ? TextDecoration.none : TextDecoration.lineThrough,
               decorationColor: lime,
             ),
             child: const Text('me'),

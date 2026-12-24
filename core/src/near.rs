@@ -209,6 +209,10 @@ impl NearMeet {
         self.header_len() + self.pad.len()
     }
 
+    pub fn header_bytes(&self) -> usize {
+        self.header_len()
+    }
+
     fn sealed(&self) -> bool {
         self.generated == self.pad.len() && !self.header.is_empty() && !self.pad.is_empty()
     }
@@ -435,6 +439,39 @@ mod tests {
         let (_offset, bytes, _) = left.pull().unwrap();
         assert!(bytes.is_empty());
         assert_eq!(left.generated(), 256 * 1024);
+        left.cut_to(256 * 1024).unwrap();
+        right.cut_to(256 * 1024).unwrap();
+        loop {
+            let (offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                assert!(done);
+                break;
+            }
+            right.push(offset, &bytes).unwrap();
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left.hash().unwrap(), right.hash().unwrap());
+        let Produced::New(a) = left.commit().unwrap() else { panic!("new"); };
+        assert_eq!(a.role_shower_pad.len(), 256 * 1024);
+    }
+
+    #[test]
+    fn enough_can_shorten_a_sealed_pad() {
+        let sensor = [5u8; 32];
+        let mut left = NearMeet::open(512 * 1024, 0, &sensor, [0u8; 16], "Bea", "Ada", 0).unwrap();
+        let mut right = NearMeet::open(512 * 1024, 1, &sensor, [0u8; 16], "Ada", "Bea", 0).unwrap();
+        loop {
+            let (_offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() && !done {
+                continue;
+            }
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left.generated(), 512 * 1024);
         left.cut_to(256 * 1024).unwrap();
         right.cut_to(256 * 1024).unwrap();
         loop {

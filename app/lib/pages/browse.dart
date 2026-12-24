@@ -147,7 +147,13 @@ class _BrowsePageState extends State<BrowsePage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: TextField(
               controller: _query,
-              decoration: InputDecoration(hintText: uiCopy('Search text or 24.12.26 18:42')),
+              decoration: InputDecoration(
+                hintText: uiCopy('Search text or 24.12.26 18:42'),
+                filled: false,
+                border: const UnderlineInputBorder(borderSide: BorderSide(color: lime, width: 2)),
+                enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: lime, width: 2)),
+                focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: lime, width: 2)),
+              ),
               onSubmitted: (_) => _search(),
               onChanged: (_) {
                 if (_query.text.trim().isEmpty) {

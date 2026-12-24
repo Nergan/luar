@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:video_player/video_player.dart';
@@ -264,6 +265,7 @@ class VoiceBar extends StatefulWidget {
     this.straight = false,
     this.speed = 1,
     this.onSpeed,
+    this.width = 248,
   });
   final File? file;
   final int secs;
@@ -277,6 +279,7 @@ class VoiceBar extends StatefulWidget {
   final bool straight;
   final double speed;
   final VoidCallback? onSpeed;
+  final double width;
 
   @override
   State<VoiceBar> createState() => _VoiceBarState();
@@ -317,7 +320,7 @@ class _VoiceBarState extends State<VoiceBar> {
     final shown = active ? widget.play.position.inSeconds : widget.secs;
     final size = widget.bytes > 0 ? _sizeLabel(widget.bytes) : '';
     return SizedBox(
-      width: 248,
+      width: widget.width,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -467,11 +470,12 @@ class CirclePlayer extends StatefulWidget {
   State<CirclePlayer> createState() => _CirclePlayerState();
 }
 
-class _CirclePlayerState extends State<CirclePlayer> {
+class _CirclePlayerState extends State<CirclePlayer> with SingleTickerProviderStateMixin {
   VideoPlayerController? _video;
   bool _ready = false;
   int _shownMs = -1;
   bool _playing = false;
+  Ticker? _ticker;
 
   @override
   void didUpdateWidget(CirclePlayer old) {
@@ -490,6 +494,8 @@ class _CirclePlayerState extends State<CirclePlayer> {
     _video = null;
     _ready = false;
     _shownMs = -1;
+    _playing = false;
+    _ticker?.stop();
     if (mounted) setState(() {});
   }
 
@@ -510,7 +516,15 @@ class _CirclePlayerState extends State<CirclePlayer> {
     if (!mounted || video == null) return;
     final ms = video.value.position.inMilliseconds;
     final playing = video.value.isPlaying;
-    if (playing == _playing && (ms - _shownMs).abs() < 200) return;
+    if (playing) {
+      _ticker ??= createTicker((_) {
+        if (mounted) setState(() {});
+      });
+      if (_ticker?.isActive != true) _ticker!.start();
+    } else {
+      _ticker?.stop();
+    }
+    if (playing == _playing && ms == _shownMs) return;
     _playing = playing;
     _shownMs = ms;
     setState(() {});
@@ -518,6 +532,7 @@ class _CirclePlayerState extends State<CirclePlayer> {
 
   @override
   void dispose() {
+    _ticker?.dispose();
     _video?.removeListener(_tick);
     _video?.dispose();
     super.dispose();

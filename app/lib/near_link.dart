@@ -93,6 +93,7 @@ class NearLink {
   Future<void> _queue = Future<void>.value();
   Uint8List? _latestSize;
   bool _drainingSize = false;
+  Uint8List? _urgent;
 
   Future<void> start(String nick) async {
     _nick = nick.trim().isEmpty ? 'luar' : nick.trim();
@@ -236,6 +237,22 @@ class NearLink {
 
   Future<void> sendPad(Uint8List bytes) => _enqueue(bytes, fast: true);
 
+  /// Enough and kept frames go out before the next pad piece already in the queue.
+  Future<void> sendUrgent(Uint8List bytes) {
+    if (_closing || bytes.isEmpty) return Future<void>.value();
+    _urgent = Uint8List.fromList(bytes);
+    final pending = _queue.catchError((Object _) {}).then((_) => _flushUrgent());
+    _queue = pending;
+    return pending;
+  }
+
+  Future<void> _flushUrgent() async {
+    final urgent = _urgent;
+    if (urgent == null || _closing) return;
+    _urgent = null;
+    await _writeRaw(urgent);
+  }
+
   Future<void> _enqueue(Uint8List bytes, {required bool fast}) {
     if (_closing) return Future<void>.value();
     if (bytes.isNotEmpty && bytes[0] == 4) {
@@ -268,6 +285,13 @@ class NearLink {
   }
 
   Future<void> _write(Uint8List bytes, {bool fast = false}) async {
+    if (_closing) return;
+    await _flushUrgent();
+    if (bytes.isEmpty) return;
+    await _writeRaw(bytes, fast: fast);
+  }
+
+  Future<void> _writeRaw(Uint8List bytes, {bool fast = false}) async {
     if (_closing) return;
     Object? last;
     for (var attempt = 0; attempt < 4; attempt++) {

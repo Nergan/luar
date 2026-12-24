@@ -329,6 +329,27 @@ int snapMeeting(int bytes, int maxBytes) {
   return snapped;
 }
 
+/// Where a pad amount sits on the meeting ring, including the pad already held.
+double dialFraction({required int floor, required int size, required int maxBytes}) {
+  final ceiling = floor + maxBytes;
+  if (ceiling <= 0) return 1;
+  final held = floor + size;
+  if (held <= 0) return 0;
+  if (held >= ceiling) return 1;
+  return held / ceiling;
+}
+
+/// The addable pad under a finger on the meeting ring. Below the held floor,
+/// the amount snaps to the smallest pair that can still be added.
+int dialSize({required double fraction, required int floor, required int maxBytes}) {
+  final ceiling = floor + maxBytes;
+  if (ceiling <= 0) return snapMeeting(meetingPair, maxBytes);
+  final total = (fraction.clamp(0.0, 1.0) * ceiling).round();
+  final added = total - floor;
+  if (added < meetingPair) return snapMeeting(meetingPair, maxBytes);
+  return snapMeeting(added, maxBytes);
+}
+
 int defaultMeeting(int ceiling) {
   const mb = 1024 * 1024;
   if (ceiling >= mb) return mb;
