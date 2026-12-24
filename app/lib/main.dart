@@ -134,13 +134,15 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
       home: ListenableBuilder(
         listenable: session,
         builder: (context, _) {
+          final Widget page;
           if (session.bootError.isNotEmpty && session.bridge == null) {
-            return Scaffold(body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(uiCopy(session.bootError)))));
+            page = Scaffold(key: const ValueKey('boot-error'), body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(uiCopy(session.bootError)))));
+          } else if (!session.ready) {
+            page = Scaffold(key: const ValueKey('boot'), body: Center(child: LuarMotion(size: 96, label: uiCopy('Opening luar'))));
+          } else {
+            page = HomePage(key: const ValueKey('home'), session: session);
           }
-          if (!session.ready) {
-            return Scaffold(body: Center(child: LuarMotion(size: 96, label: uiCopy('Opening luar'))));
-          }
-          return HomePage(session: session);
+          return Swap(duration: luarMove, child: page);
         },
       ),
     );

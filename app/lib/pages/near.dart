@@ -81,9 +81,10 @@ class _NearPageState extends State<NearPage> {
   bool localEnough = false;
   bool remoteEnough = false;
   bool cutting = false;
-  bool awaitingCut = false;
   bool holdPump = false;
   bool toldKeep = false;
+  bool cutApplied = false;
+  int padEpoch = 0;
   int generated = 0;
   int headerLen = 0;
 
@@ -246,7 +247,8 @@ class _NearPageState extends State<NearPage> {
         _apply(nearRemoteCommit(agree));
       case EntropyMsg():
         break;
-      case PadMsg(:final offset, :final bytes):
+      case PadMsg(:final offset, :final bytes, :final epoch):
+        if (epoch != padEpoch) return;
         unawaited(_takePad(offset, bytes));
       case PadAck(:final got):
         if (role == 0 && holdPump) {
@@ -266,12 +268,10 @@ class _NearPageState extends State<NearPage> {
         unawaited(_flushPadInbox().then((_) => _commit()));
       case EnoughMsg():
         remoteEnough = true;
-        if (role == 1 && localEnough && gotStream < span) awaitingCut = true;
         if (mounted) setState(() {});
         if (role == 0 && !sending) unawaited(_cutFromPulse());
       case KeptMsg(:final bytes):
-        awaitingCut = true;
-        unawaited(_acceptKept(bytes));
+        unawaited(_takeKept(bytes));
       case HelloMsg():
         break;
     }
@@ -522,7 +522,8 @@ class _NearPageState extends State<NearPage> {
     var at = 0;
     while (at < data.length && mounted && phase == _Phase.generating) {
       final n = room < data.length - at ? room : data.length - at;
-      await link.sendPad(padFrame(offset + at, data.sublist(at, at + n)));
+      if (holdPump || cutting) return;
+      await link.sendPad(padFrame(offset + at, data.sublist(at, at + n), epoch: padEpoch));
       at += n;
     }
   }
@@ -570,7 +571,7 @@ class _NearPageState extends State<NearPage> {
 
   Future<void> _takePadBody(int offset, Uint8List bytes) async {
     if (role != 1 || phase != _Phase.generating) return;
-    if (!padOpen || awaitingCut) {
+    if (!padOpen) {
       _earlyPad.add((offset, Uint8List.fromList(bytes)));
       return;
     }
@@ -727,7 +728,6 @@ class _NearPageState extends State<NearPage> {
     final frame = enoughFrame();
     repeat = frame;
     unawaited(link.sendUrgent(frame));
-    if (role == 1 && remoteEnough && gotStream < span) awaitingCut = true;
     if (mounted) setState(() {});
     if (role == 0 && !sending) unawaited(_cutFromPulse());
   }
@@ -755,7 +755,6 @@ class _NearPageState extends State<NearPage> {
       }
       return false;
     }
-    final sealed = generated >= agree.size;
     cutting = true;
     final cut = await widget.session.command({'op': 'meet_cut', 'size': kept});
     if (!mounted) return false;
@@ -775,21 +774,26 @@ class _NearPageState extends State<NearPage> {
     remoteHash = null;
     sentStream = 0;
     gotStream = 0;
-    holdPump = sealed;
+    padEpoch = (padEpoch + 1) & 0xff;
+    holdPump = true;
     if (mounted) setState(() {});
     return true;
   }
 
+  Future<void> _takeKept(int bytes) {
+    final pending = _padChain.then((_) => _acceptKept(bytes));
+    _padChain = pending.catchError((Object _) {});
+    return pending;
+  }
+
   Future<void> _acceptKept(int bytes) async {
     if (role != 1 || phase != _Phase.generating) return;
-    if (bytes >= agree.size) {
-      awaitingCut = false;
-      final early = List<(int, Uint8List)>.of(_earlyPad);
-      _earlyPad.clear();
-      for (final piece in early) {
-        await _queuePad(piece.$1, piece.$2);
-      }
+    if (bytes >= agree.size && !cutApplied) {
       if (mounted) setState(() {});
+      return;
+    }
+    if (cutApplied && bytes == agree.size) {
+      unawaited(link.sendUrgent(padAckFrame(0)));
       return;
     }
     final cut = await widget.session.command({'op': 'meet_cut', 'size': bytes});
@@ -805,21 +809,25 @@ class _NearPageState extends State<NearPage> {
     gotStream = 0;
     localHash = null;
     remoteHash = null;
-    awaitingCut = false;
+    cutApplied = true;
+    padEpoch = (padEpoch + 1) & 0xff;
     _earlyPad.clear();
     _padInboxAt = null;
+    _padInbox.clear();
     unawaited(link.sendUrgent(padAckFrame(0)));
     if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    return switch (phase) {
+    final page = switch (phase) {
       _Phase.sizing || _Phase.generating => _dial(),
       _Phase.notice => _note(),
       _Phase.incoming => _incoming(),
       _ => _list(),
     };
+    final slot = phase == _Phase.sizing || phase == _Phase.generating ? 'dial' : '$phase';
+    return Swap(child: KeyedSubtree(key: ValueKey(slot), child: page));
   }
 
   Widget _dial() {
@@ -842,19 +850,32 @@ class _NearPageState extends State<NearPage> {
               Text(bytesLabel(agree.floor + agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               if (agree.floor > 0) Text(uiCopy('Adding ${bytesLabel(agree.size)}'), style: const TextStyle(fontSize: 14)),
               const SizedBox(height: 28),
-              if (generating) ...[
-                LuarMotion(size: 36, label: uiCopy('Sharing the pad')),
-                const SizedBox(height: 18),
-                TextButton(
-                  onPressed: localEnough ? null : _tapEnough,
-                  child: Text(uiCopy(localEnough ? (remoteEnough ? 'Enough' : 'Waiting for enough') : 'Enough')),
-                ),
-              ] else if (agree.mark == NearMark.theyLocked) ...[
-                RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
-                const SizedBox(height: 18),
-                RoundMark(icon: Icons.close, active: false, onPressed: _rejectLock),
-              ] else
-                RoundMark(icon: Icons.check, active: agree.mark == NearMark.iLocked, onPressed: agree.mark == NearMark.sizing ? _lock : null),
+              Swap(
+                child: generating
+                    ? Column(
+                        key: const ValueKey('sharing'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LuarMotion(size: 36, label: uiCopy('Sharing the pad')),
+                          const SizedBox(height: 18),
+                          TextButton(
+                            onPressed: localEnough ? null : _tapEnough,
+                            child: Text(uiCopy(localEnough ? (remoteEnough ? 'Enough' : 'Waiting for enough') : 'Enough')),
+                          ),
+                        ],
+                      )
+                    : agree.mark == NearMark.theyLocked
+                    ? Column(
+                        key: const ValueKey('theirs'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
+                          const SizedBox(height: 18),
+                          RoundMark(icon: Icons.close, active: false, onPressed: _rejectLock),
+                        ],
+                      )
+                    : RoundMark(key: const ValueKey('lock'), icon: Icons.check, active: agree.mark == NearMark.iLocked, onPressed: agree.mark == NearMark.sizing ? _lock : null),
+              ),
               SizedBox(height: generating ? 72 : 28),
               TextButton(onPressed: () => Navigator.pop(context), child: Text(uiCopy('Cancel'))),
             ],
@@ -909,10 +930,13 @@ class _NearPageState extends State<NearPage> {
     final waiting = phase == _Phase.waiting;
     return Scaffold(
       appBar: AppBar(title: Text(uiCopy(waiting ? 'Waiting' : 'Nearby'))),
-      body: waiting
-          ? Center(child: LuarMotion(kind: LuarMotionKind.answer, size: 140, label: uiCopy('Waiting for an answer')))
+      body: Swap(
+        duration: luarMove,
+        child: waiting
+          ? Center(key: const ValueKey('waiting'), child: LuarMotion(kind: LuarMotionKind.answer, size: 140, label: uiCopy('Waiting for an answer')))
           : phase == _Phase.radio
               ? Center(
+                  key: const ValueKey('radio'),
                   child: Padding(
                     padding: const EdgeInsets.all(28),
                     child: Text(
@@ -928,25 +952,26 @@ class _NearPageState extends State<NearPage> {
                 )
               : peers.isEmpty
                   ? Center(
+                      key: const ValueKey('looking'),
                       child: Padding(
                         padding: const EdgeInsets.all(28),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             LuarMotion(kind: LuarMotionKind.seek, size: 140, label: uiCopy('Looking for another luar nearby')),
-                            if (hint.isNotEmpty) ...[
-                              const SizedBox(height: 16),
-                              Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
-                            ],
+                            Reveal(show: hint.isNotEmpty, child: Padding(padding: const EdgeInsets.only(top: 16), child: Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)))),
                           ],
                         ),
                       ),
                     )
                   : ListView.builder(
+                      key: const ValueKey('peers'),
                       itemCount: peers.length,
                       itemBuilder: (context, index) {
                         final peer = peers[index];
-                        return InkWell(
+                        return Arrive(
+                          key: ValueKey(peer.id),
+                          child: InkWell(
                           onTap: () => _request(peer),
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -959,9 +984,11 @@ class _NearPageState extends State<NearPage> {
                               ],
                             ),
                           ),
+                          ),
                         );
                       },
                     ),
+      ),
     );
   }
 }

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
@@ -23,8 +24,10 @@ import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
@@ -50,7 +53,35 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         if (live === this) live = null
+        audioWait?.success(null)
+        audioWait = null
         super.onDestroy()
+    }
+
+    @Deprecated("FlutterActivity still delivers the document picker through this callback.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != AUDIO_PICK) return
+        val wait = audioWait
+        audioWait = null
+        if (wait == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            wait.success(null)
+            return
+        }
+        val uri = data.data ?: data.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        if (uri == null) {
+            wait.success(null)
+            return
+        }
+        Thread {
+            try {
+                val saved = copyPickedAudio(uri)
+                runOnUiThread { wait.success(saved) }
+            } catch (error: Exception) {
+                runOnUiThread { wait.error("pickAudio", "That audio file could not be opened.", error.message) }
+            }
+        }.start()
     }
 
     // A second process does not share [live]. Keep the newest task that still
@@ -98,6 +129,18 @@ class MainActivity : FlutterActivity() {
                                 runOnUiThread { result.success(ms) }
                             } catch (error: Exception) {
                                 runOnUiThread { result.error("duration", "The sound length could not be read.", error.message) }
+                            }
+                        }.start()
+                    }
+                    "pickAudio" -> pickAudio(result)
+                    "lastFrame" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        Thread {
+                            try {
+                                val frame = lastFrame(path)
+                                runOnUiThread { result.success(frame) }
+                            } catch (error: Exception) {
+                                runOnUiThread { result.error("lastFrame", "The last frame could not be read.", error.message) }
                             }
                         }.start()
                     }
@@ -326,6 +369,64 @@ class MainActivity : FlutterActivity() {
         return peak
     }
 
+    private var audioWait: MethodChannel.Result? = null
+
+    private fun pickAudio(result: MethodChannel.Result) {
+        if (audioWait != null) {
+            result.error("pickAudio", "The audio picker is already open.", null)
+            return
+        }
+        audioWait = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, AUDIO_MIMES)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+        }
+        try {
+            startActivityForResult(intent, AUDIO_PICK)
+        } catch (error: Exception) {
+            audioWait = null
+            result.error("pickAudio", "That audio file could not be opened.", error.message)
+        }
+    }
+
+    private fun copyPickedAudio(uri: Uri): Map<String, String> {
+        val resolver = contentResolver
+        var name = "audio"
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) {
+                val shown = cursor.getString(index)
+                if (!shown.isNullOrBlank()) name = shown
+            }
+        }
+        val mime = resolver.getType(uri) ?: "audio/*"
+        val safe = name.replace(Regex("[\\\\/]"), "_")
+        val dest = File(cacheDir, "picked-${System.currentTimeMillis()}-$safe")
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("stream")
+        if (!dest.isFile || dest.length() <= 0L) throw IllegalStateException("empty")
+        return mapOf("path" to dest.absolutePath, "name" to safe, "mime" to mime)
+    }
+
+    private fun lastFrame(path: String): ByteArray? {
+        val reader = MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(path)
+            val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val at = if (duration > 0) (duration - 1) * 1000 else 0L
+            val bitmap = reader.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST) ?: return null
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            bitmap.recycle()
+            out.toByteArray()
+        } finally {
+            reader.release()
+        }
+    }
+
     private fun saveDownload(path: String, name: String, mime: String): String {
         val source = File(path)
         if (!source.isFile) throw IllegalArgumentException("missing")
@@ -406,5 +507,30 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private var live: MainActivity? = null
+        private const val AUDIO_PICK = 7142
+        private val AUDIO_MIMES = arrayOf(
+            "audio/*",
+            "application/ogg",
+            "application/x-ogg",
+            "application/mp4",
+            "audio/mp4",
+            "audio/x-m4a",
+            "audio/m4a",
+            "audio/aac",
+            "audio/mpeg",
+            "audio/ogg",
+            "audio/opus",
+            "audio/wav",
+            "audio/x-wav",
+            "audio/flac",
+            "audio/x-flac",
+            "audio/amr",
+            "audio/3gpp",
+            "audio/webm",
+            "audio/x-ms-wma",
+            "audio/aiff",
+            "audio/x-aiff",
+            "audio/x-caf",
+        )
     }
 }

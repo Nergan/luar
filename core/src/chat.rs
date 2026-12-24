@@ -137,6 +137,9 @@ struct State {
     /// The other phone's nick from the meeting or a later rename. The chat title can differ.
     #[serde(default)]
     peer: String,
+    /// Unused pad right after the chat opened or after luarzinho was added. The bar treats this as full.
+    #[serde(default)]
+    bar_base: u64,
 }
 
 pub struct Chat {
@@ -352,6 +355,7 @@ impl Chat {
             skip_until: 0,
             born: now_secs(),
             peer: String::new(),
+            bar_base: pair.role_shower_pad.len() as u64,
         };
         let chat = Chat { dir: dir.to_path_buf(), key: *key, pad: pair.role_shower_pad.clone(), state };
         chat.save_state()?;
@@ -393,6 +397,7 @@ impl Chat {
             "left": left,
             "send_left": mine,
             "cap": cap,
+            "bar_base": if state.bar_base == 0 { cap } else { state.bar_base },
             "unit": 1,
             "notes": left,
             "unread": state.history.len().saturating_sub(state.read_upto),
@@ -1113,6 +1118,7 @@ impl Chat {
             self.state.blocks.push(BlockState { owner: ((old_blocks + i) % 2) as u8, send_at: 0, erased: Vec::new() });
         }
         self.state.asked_gift = false;
+        self.state.bar_base = unused_pad(&self.state);
         self.store_pad()?;
         self.save_state()
     }
@@ -1420,6 +1426,7 @@ impl Chat {
             "send_left": mine,
             "media_left": media,
             "cap": cap,
+            "bar_base": if self.state.bar_base == 0 { cap } else { self.state.bar_base },
             "unit": 1,
             "notes": left,
             "weeks": pace,
@@ -2016,6 +2023,20 @@ mod tests {
         assert!(b.saw_to_publish().is_none());
         a.raise_peer_saw(cursor).unwrap();
         assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("read"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn added_pad_makes_the_bar_full_again() {
+        let root = scratch();
+        let (mut a, _) = pair_chats(&root, 256 * 1024);
+        a.send(KIND_TEXT, b"hello").unwrap();
+        let spent = a.balance_json();
+        assert!(spent["left"].as_u64().unwrap() < spent["bar_base"].as_u64().unwrap());
+        a.append_pad(&vec![7u8; 256 * 1024]).unwrap();
+        let filled = a.balance_json();
+        assert_eq!(filled["left"].as_u64(), filled["bar_base"].as_u64());
+        assert!(filled["cap"].as_u64().unwrap() > spent["cap"].as_u64().unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 

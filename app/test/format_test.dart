@@ -11,6 +11,10 @@ void main() {
     expect(stockLabel({'notes': 4}), '❍ 4');
     expect(stockFill({'left': 50, 'cap': 200}), 0.25);
     expect(stockFill({'left': 0, 'cap': 200}), 0);
+    expect(stockFill({'left': 300, 'cap': 400, 'bar_base': 300}), 1);
+    expect(looksLikeAudio('song.m4a'), isTrue);
+    expect(looksLikeAudio('voice.OPUS'), isTrue);
+    expect(looksLikeAudio('note.txt'), isFalse);
   });
 
   test('system copy is lowercase and keeps inverted marks', () {

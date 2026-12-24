@@ -10,6 +10,7 @@ import '../format.dart';
 import '../press.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../widgets.dart';
 
 class BrowsePage extends StatefulWidget {
   const BrowsePage({super.key, required this.session, required this.conv, required this.born});
@@ -194,31 +195,37 @@ class _BrowsePageState extends State<BrowsePage> {
               ],
             ),
           ),
-          if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
+          Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.all(12), child: Text(error))),
           Expanded(
-            child: searched && hits.isEmpty && error.isEmpty
-                ? Center(child: Text(uiCopy('Nothing found.')))
+            child: Swap(
+              child: searched && hits.isEmpty && error.isEmpty
+                ? Center(key: const ValueKey('empty-search'), child: Text(uiCopy('Nothing found.')))
                 : hits.isNotEmpty
                     ? ListView.builder(
+                        key: const ValueKey('hits'),
                         itemCount: hits.length,
                         itemBuilder: (context, index) {
                           final hit = hits[index];
                           final text = '${hit['text'] ?? ''}';
-                          return ListTile(
+                          return Arrive(
+                            key: ValueKey('${hit['id']}'),
+                            child: ListTile(
                             title: Text(text.isEmpty ? uiCopy('${hit['kind']}') : text, maxLines: 2, overflow: TextOverflow.ellipsis),
                             subtitle: Text(whenLabel((hit['at'] as num?)?.toInt() ?? 0)),
                             trailing: Pressable(
                               onTap: () => _jump('${hit['id']}'),
                               child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.north_east, color: lime)),
                             ),
+                          ),
                           );
                         },
                       )
                     : loading
-                        ? const Center(child: CircularProgressIndicator(color: lime))
+                        ? Center(key: const ValueKey('loading'), child: LuarMotion(size: 36, label: uiCopy('Opening this section')))
                         : items.isEmpty
-                            ? Center(child: Text(uiCopy('Nothing in this section yet.')))
+                            ? Center(key: const ValueKey('empty'), child: Text(uiCopy('Nothing in this section yet.')))
                             : ListView.builder(
+                                key: ValueKey(kind),
                                 itemCount: items.length,
                                 itemBuilder: (context, index) {
                                   final item = items[index];
@@ -230,7 +237,9 @@ class _BrowsePageState extends State<BrowsePage> {
                                     secs: (partMap['secs'] as num?)?.toInt() ?? 0,
                                   );
                                   final name = part.name.isEmpty ? uiCopy(part.kind) : part.name;
-                                  return ListTile(
+                                  return Arrive(
+                                    key: ValueKey(part.id),
+                                    child: ListTile(
                                     leading: SizedBox(width: 48, height: 48, child: _BrowseThumb(part: part, media: _media)),
                                     title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
                                     subtitle: Text(whenLabel((item['at'] as num?)?.toInt() ?? 0)),
@@ -238,9 +247,11 @@ class _BrowsePageState extends State<BrowsePage> {
                                       onTap: () => _jump('${item['message']}'),
                                       child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.north_east, color: lime)),
                                     ),
+                                  ),
                                   );
                                 },
                               ),
+            ),
           ),
         ],
       ),
@@ -267,7 +278,7 @@ class _BrowseThumb extends StatelessWidget {
       future: media(part),
       builder: (context, snapshot) {
         final file = snapshot.data;
-        if (file == null) return const Center(child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: lime)));
+        if (file == null) return const Center(child: LuarMotion(size: 16));
         if (part.kind == 'photo') {
           return ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(file, fit: BoxFit.cover));
         }

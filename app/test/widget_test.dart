@@ -350,6 +350,74 @@ void main() {
     final shown = tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
     expect(shown.opacity, 1);
   });
+
+  testWidgets('a fill stays on the first value and then eases to the next', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Center(
+        child: SoftAmount(
+          value: 0.25,
+          builder: (context, value) => SizedBox(key: const Key('fill'), width: 200 * value, height: 8),
+        ),
+      ),
+    ));
+    expect(tester.getSize(find.byKey(const Key('fill'))).width, 50);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Center(
+        child: SoftAmount(
+          value: 0.75,
+          builder: (context, value) => SizedBox(key: const Key('fill'), width: 200 * value, height: 8),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.getSize(find.byKey(const Key('fill'))).width, 50);
+    await tester.pump(luarMove);
+    expect(tester.getSize(find.byKey(const Key('fill'))).width, 150);
+  });
+
+  testWidgets('a banner opens and closes without jumping past its child', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Reveal(show: false, child: SizedBox(height: 40, child: Text('ready'))),
+      ),
+    ));
+    expect(tester.getSize(find.byType(Reveal)).height, 0);
+
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Reveal(show: true, child: SizedBox(height: 40, child: Text('ready'))),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(luarMove);
+    expect(find.text('ready'), findsOneWidget);
+    expect(tester.getSize(find.byType(Reveal)).height, 40);
+  });
+
+  testWidgets('a first appearance can stay still when it should not replay', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Arrive(play: false, child: Text('kept')),
+    ));
+    final fade = tester.widget<FadeTransition>(find.descendant(of: find.byType(Arrive), matching: find.byType(FadeTransition)));
+    expect(fade.opacity.value, 1);
+    expect(find.text('kept'), findsOneWidget);
+  });
+
+  testWidgets('a swapped list keeps a bounded height', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Swap(
+          child: ListView(
+            key: const ValueKey('list'),
+            children: const [SizedBox(height: 48, child: Text('row'))],
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('row'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 BoxDecoration _decoration(WidgetTester tester) {

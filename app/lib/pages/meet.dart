@@ -419,19 +419,27 @@ class _MeetPageState extends State<MeetPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (phase == _Phase.show || phase == _Phase.holdCheck || phase == _Phase.holdKept) {
-      return _board();
-    }
-    if (phase == _Phase.scan || phase == _Phase.scanCheck || phase == _Phase.scanKept) {
-      return _camera();
-    }
+    final page = phase == _Phase.show || phase == _Phase.holdCheck || phase == _Phase.holdKept
+        ? _board()
+        : phase == _Phase.scan || phase == _Phase.scanCheck || phase == _Phase.scanKept
+            ? _camera()
+            : _choose();
+    final slot = phase == _Phase.show || phase == _Phase.holdCheck || phase == _Phase.holdKept
+        ? 'board'
+        : phase == _Phase.scan || phase == _Phase.scanCheck || phase == _Phase.scanKept
+            ? 'camera'
+            : 'choose';
+    return Swap(duration: luarMove, child: KeyedSubtree(key: ValueKey(slot), child: page));
+  }
+
+  Widget _choose() {
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(title: Text(uiCopy(widget.conv.isEmpty ? 'New chat' : 'Add luarzinho'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          if (error.isNotEmpty) ...[Text(error), const SizedBox(height: 12)],
+          Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(error))),
           if (room) ...[
             Text(uiCopy('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.')),
             const SizedBox(height: 8),
@@ -474,17 +482,20 @@ class _MeetPageState extends State<MeetPage> {
                     child: SizedBox(
                       width: 240,
                       height: 240,
-                      child: liveWidth == 0
-                          ? Center(child: Text(uiCopy('Drawing the first code…'), style: const TextStyle(color: lime)))
-                          : QrView(modules: liveModules, width: liveWidth),
+                      child: Swap(
+                        duration: luarMove,
+                        child: liveWidth == 0
+                          ? Center(key: const ValueKey('drawing'), child: Text(uiCopy('Drawing the first code…'), style: const TextStyle(color: lime)))
+                          : QrView(key: const ValueKey('code'), modules: liveModules, width: liveWidth),
+                      ),
                     ),
                   ),
                 ),
-                if (caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(caption, style: const TextStyle(color: lime)),
-                ],
-                if (phase == _Phase.show) ...[
+                Reveal(show: caption.isNotEmpty, child: Padding(padding: const EdgeInsets.only(top: 8), child: Text(caption, style: const TextStyle(color: lime)))),
+                Reveal(
+                  show: phase == _Phase.show,
+                  child: Column(
+                    children: [
                   const SizedBox(height: 4),
                   Text(uiCopy('Each code stays ${(holdMs / 1000).toStringAsFixed(2)} s'), style: const TextStyle(color: lime, fontSize: 12)),
                   SliderTheme(
@@ -513,24 +524,29 @@ class _MeetPageState extends State<MeetPage> {
                       Text('faster', style: TextStyle(color: lime, fontSize: 12)),
                     ],
                   ),
-                ],
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 8),
-                if (phase == _Phase.show && total > 0)
-                  FilledButton(onPressed: () => _openCamera(_Look.check), child: Text(uiCopy('Scan their check'))),
-                if (phase == _Phase.holdCheck)
-                  FilledButton(onPressed: () => _openCamera(_Look.kept), child: Text(uiCopy('Scan their saved mark'))),
-                if (phase == _Phase.holdKept)
-                  FilledButton(
+                Reveal(
+                  show: phase == _Phase.show && total > 0,
+                  child: FilledButton(onPressed: () => _openCamera(_Look.check), child: Text(uiCopy('Scan their check'))),
+                ),
+                Reveal(
+                  show: phase == _Phase.holdCheck,
+                  child: FilledButton(onPressed: () => _openCamera(_Look.kept), child: Text(uiCopy('Scan their saved mark'))),
+                ),
+                Reveal(
+                  show: phase == _Phase.holdKept,
+                  child: FilledButton(
                     onPressed: () {
                       widget.session.setMeeting(false);
                       _openChat(matchedConv, matchedName);
                     },
                     child: Text(uiCopy('Open the chat')),
                   ),
-                if (error.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(error, style: const TextStyle(color: lime)),
-                ],
+                ),
+                Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.only(top: 8), child: Text(error, style: const TextStyle(color: lime)))),
                 const SizedBox(height: 8),
                 OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(uiCopy('Cancel'))),
               ],
@@ -557,8 +573,11 @@ class _MeetPageState extends State<MeetPage> {
           children: [
             if (live != null) Positioned.fill(child: FrameCover(aspect: picture, child: CameraPreview(live))),
             if (notice.isNotEmpty) Center(child: CalmNotice(text: notice)),
-            if (error.isNotEmpty && notice.isEmpty)
-              Center(child: Padding(padding: const EdgeInsets.all(28), child: Text(error, textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)))),
+            AnimatedOpacity(
+              opacity: error.isNotEmpty && notice.isEmpty ? 1 : 0,
+              duration: luarMove,
+              child: Center(child: Padding(padding: const EdgeInsets.all(28), child: Text(error, textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)))),
+            ),
             Positioned(
               left: 24,
               right: 24,

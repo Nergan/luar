@@ -29,6 +29,32 @@ Future<int> soundMillis(String path) async {
   }
 }
 
+Future<Map<String, String>?> pickAudio() async {
+  if (!Platform.isAndroid) return null;
+  try {
+    final raw = await _media.invokeMethod<Map<dynamic, dynamic>>('pickAudio');
+    if (raw == null) return null;
+    final path = '${raw['path'] ?? ''}';
+    if (path.isEmpty) return null;
+    return {
+      'path': path,
+      'name': '${raw['name'] ?? ''}',
+      'mime': '${raw['mime'] ?? ''}',
+    };
+  } on PlatformException {
+    rethrow;
+  }
+}
+
+Future<Uint8List?> lastFrame(String path) async {
+  if (!Platform.isAndroid) return null;
+  try {
+    return await _media.invokeMethod<Uint8List>('lastFrame', {'path': path});
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<String?> saveDownload(String path, String name, String mime) async {
   if (!Platform.isAndroid) return null;
   try {
@@ -55,6 +81,13 @@ String mimeOf(String name) {
   if (lower.endsWith('.m4a')) return 'audio/mp4';
   if (lower.endsWith('.mp3')) return 'audio/mpeg';
   if (lower.endsWith('.wav')) return 'audio/wav';
-  if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
+  if (lower.endsWith('.ogg') || lower.endsWith('.opus') || lower.endsWith('.oga')) return 'audio/ogg';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.wma')) return 'audio/x-ms-wma';
+  if (lower.endsWith('.aiff') || lower.endsWith('.aif')) return 'audio/aiff';
+  if (lower.endsWith('.amr')) return 'audio/amr';
+  if (lower.endsWith('.caf')) return 'audio/x-caf';
+  if (lower.endsWith('.weba')) return 'audio/webm';
   return 'application/octet-stream';
 }

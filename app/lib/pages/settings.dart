@@ -54,7 +54,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Text(uiCopy('luar $version')),
+          Swap(child: Text(uiCopy(version.isEmpty ? 'luar' : 'luar $version'), key: ValueKey(version))),
           const SizedBox(height: 16),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -84,10 +84,17 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   },
             child: Text(uiCopy('Check mailbox')),
           ),
-          if (asking)
-            Padding(padding: const EdgeInsets.only(top: 12), child: Center(child: LuarMotion(size: 32, label: uiCopy('Checking the mailbox'))))
-          else if (health.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),
+          Reveal(
+            show: asking || health.isNotEmpty,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Swap(
+                child: asking
+                    ? Center(key: const ValueKey('asking'), child: LuarMotion(size: 32, label: uiCopy('Checking the mailbox')))
+                    : Text(health, key: const ValueKey('health')),
+              ),
+            ),
+          ),
           const SizedBox(height: 24),
           const Divider(color: lime, thickness: 2),
           const SizedBox(height: 12),

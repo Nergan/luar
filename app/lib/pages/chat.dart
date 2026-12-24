@@ -82,8 +82,12 @@ class _ChatPageState extends State<ChatPage> {
   bool _holdCircle = false;
   bool _circleBusy = false;
   bool _circlePaused = false;
+  Uint8List? _circleStill;
   bool _frontCamera = true;
   final _circleClips = <String>[];
+  final _seenNotes = <String>{};
+  final _freshNotes = <String>{};
+  bool _notesPrimed = false;
 
   @override
   void initState() {
@@ -249,6 +253,18 @@ class _ChatPageState extends State<ChatPage> {
     if (loaded && _sameMessages(nextMessages) && _sameBalance(nextBalance) && error.isEmpty && title == (nextTitle.isNotEmpty ? nextTitle : title)) {
       selected.removeWhere((id) => !nextMessages.any((item) => item['id'] == id));
       return;
+    }
+    _freshNotes.clear();
+    if (!_notesPrimed) {
+      for (final item in nextMessages) {
+        _seenNotes.add('${item['id']}');
+      }
+      _notesPrimed = true;
+    } else {
+      for (final item in nextMessages) {
+        final id = '${item['id']}';
+        if (_seenNotes.add(id)) _freshNotes.add(id);
+      }
     }
     setState(() {
       messages = nextMessages;
@@ -504,14 +520,24 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _attachAudio() async {
     if (!_canAttach()) return;
-    const audio = XTypeGroup(
-      label: 'audio',
-      mimeTypes: ['audio/*'],
-      extensions: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'flac'],
-    );
     try {
+      if (Platform.isAndroid) {
+        final native = await pickAudio();
+        if (!mounted || native == null) return;
+        final file = File(native['path']!);
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) {
+          setState(() => error = uiCopy('That audio file could not be opened.'));
+          return;
+        }
+        final name = (native['name'] ?? '').trim().isEmpty ? 'audio' : native['name']!.trim();
+        await _takeBytes([(name: name, bytes: bytes, mime: native['mime'] ?? '')], audioOnly: true);
+        return;
+      }
+      const audio = XTypeGroup(label: 'audio', mimeTypes: ['audio/*'], extensions: audioExtensions);
       final picked = await openFiles(acceptedTypeGroups: const [audio]);
-      if (picked.isEmpty || !mounted) return;
+      if (!mounted) return;
+      if (picked.isEmpty) return;
       await _takeFiles(picked, audioOnly: true);
     } catch (_) {
       if (mounted) setState(() => error = uiCopy('That audio file could not be opened.'));
@@ -527,27 +553,37 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _takeFiles(List<XFile> picked, {bool audioOnly = false}) async {
     if (picked.isEmpty || !mounted) return;
+    final rows = <({String name, Uint8List bytes, String mime})>[];
+    for (final file in picked) {
+      var bytes = await file.readAsBytes();
+      if (bytes.isEmpty && file.path.isNotEmpty) {
+        final local = File(file.path);
+        if (await local.exists()) bytes = await local.readAsBytes();
+      }
+      rows.add((name: file.name, bytes: bytes, mime: file.mimeType ?? ''));
+    }
+    await _takeBytes(rows, audioOnly: audioOnly);
+  }
+
+  Future<void> _takeBytes(List<({String name, Uint8List bytes, String mime})> picked, {bool audioOnly = false}) async {
+    if (picked.isEmpty || !mounted) return;
     final ready = <_Shot>[];
     for (final file in picked) {
       if (attachments.length + ready.length >= bundleMaxParts) break;
-      final size = await file.length();
-      if (size > _roomLeft()) {
-        if (mounted) setState(() => error = uiCopy('That file is too large for one send.'));
-        continue;
-      }
-      final bytes = await file.readAsBytes();
+      final bytes = file.bytes;
       if (bytes.isEmpty) continue;
       if (bytes.length > _roomLeft()) {
         if (mounted) setState(() => error = uiCopy('That file is too large for one send.'));
         continue;
       }
-      final mime = (file.mimeType ?? '').toLowerCase();
+      final mime = file.mime.toLowerCase();
       final audio = audioOnly || looksLikeAudio(file.name) || mime.startsWith('audio/');
       var secs = 0;
-      final label = file.name.trim().isEmpty ? (audio ? 'audio' : 'file') : file.name;
+      final label = file.name.trim().isEmpty ? (audio ? 'audio' : 'file') : file.name.trim();
       if (audio) {
         final dir = await getTemporaryDirectory();
-        final probe = File('${dir.path}/probe-${DateTime.now().millisecondsSinceEpoch}-$label');
+        final safe = label.replaceAll(RegExp(r'[\\/]'), '_');
+        final probe = File('${dir.path}/probe-${DateTime.now().millisecondsSinceEpoch}-$safe');
         await probe.writeAsBytes(bytes, flush: true);
         secs = ((await soundMillis(probe.path)) / 1000).round().clamp(0, 3600);
       }
@@ -786,13 +822,14 @@ class _ChatPageState extends State<ChatPage> {
     if (!recordingCircle || _circlePaused) return;
     _recordTick?.cancel();
     final controller = _circleCam;
-    if (controller != null && controller.value.isRecordingVideo && !controller.value.isRecordingPaused) {
+    if (controller != null && controller.value.isRecordingVideo) {
       try {
-        await controller.pauseVideoRecording();
+        final clip = await controller.stopVideoRecording();
+        _circleClips.add(clip.path);
+        _circleStill = await lastFrame(clip.path) ?? await VideoCompressor.getThumbnail(clip.path, maxSide: 512);
       } catch (_) {
         try {
-          final clip = await controller.stopVideoRecording();
-          _circleClips.add(clip.path);
+          await controller.pauseVideoRecording();
         } catch (_) {}
       }
     }
@@ -849,6 +886,7 @@ class _ChatPageState extends State<ChatPage> {
       recordingCircle = false;
       recordSecs = 0;
       _circlePaused = false;
+      _circleStill = null;
     });
     XFile? clip;
     if (controller != null) {
@@ -1074,11 +1112,14 @@ class _ChatPageState extends State<ChatPage> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => Dialog(
-          backgroundColor: ink,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: CirclePlayer(file: file, secs: shot.secs, mine: false, active: true, onClaim: () {}, speed: _speed, onSpeed: _cycleSpeed),
+        barrierColor: ink,
+        builder: (context) => GestureDetector(
+          onTap: () => Navigator.pop(context),
+          child: Material(
+            color: const Color(0x00000000),
+            child: Center(
+              child: CirclePlayer(file: file, secs: shot.secs, mine: false, active: true, onClaim: () {}, speed: _speed, onSpeed: _cycleSpeed),
+            ),
           ),
         ),
       );
@@ -1159,15 +1200,33 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (go != true) return;
     var saved = 0;
+    var failed = 0;
+    String? place;
     for (final row in rows) {
       if (!chosen.contains(row.part.id)) continue;
       final file = await _media(row.part);
-      if (file == null) continue;
+      if (file == null) {
+        failed += 1;
+        continue;
+      }
       final name = row.part.name.isEmpty ? '${row.part.id}.${mediaExt(row.part)}' : row.part.name;
       final where = await saveDownload(file.path, name, mimeOf(name));
-      if (where != null) saved += 1;
+      if (where == null) {
+        failed += 1;
+      } else {
+        saved += 1;
+        place = where;
+      }
     }
-    if (mounted) setState(() => error = saved == 0 ? uiCopy('Nothing was saved.') : uiCopy('Saved $saved.'));
+    if (!mounted) return;
+    final note = saved == 0
+        ? uiCopy('Nothing was saved.')
+        : failed == 0 && saved == 1
+            ? 'saved to ${place ?? 'Downloads'}.'
+            : failed == 0
+                ? uiCopy('Saved $saved files to Downloads.')
+                : uiCopy('Saved $saved, and $failed could not be saved.');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(note), backgroundColor: ink));
   }
 
   Future<void> _forwardSelected() async {
@@ -1223,54 +1282,70 @@ class _ChatPageState extends State<ChatPage> {
         titleSpacing: 0,
         toolbarHeight: 48,
         shape: const Border(bottom: BorderSide(color: lime, width: 2)),
-        title: picking
-            ? Text(uiCopy('${selected.length} selected'))
-            : Pressable(
-                onTap: gone ? null : _openBrowse,
-                child: Row(
-                  children: [
-                    Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    const SizedBox(width: 6),
-                    OnlineDot(online: balance['peer_online'] == true),
-                  ],
+        title: Swap(
+          child: picking
+              ? Text(uiCopy('${selected.length} selected'), key: const ValueKey('picking'))
+              : Pressable(
+                  key: const ValueKey('title'),
+                  onTap: gone ? null : _openBrowse,
+                  child: Row(
+                    children: [
+                      Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      const SizedBox(width: 6),
+                      OnlineDot(online: balance['peer_online'] == true),
+                    ],
+                  ),
                 ),
-              ),
-        actions: picking
-            ? [
-                if (_pickedHasText) IconButton(onPressed: _copySelected, tooltip: uiCopy('Copy'), icon: const Icon(Icons.copy)),
-                if (_pickedHasMedia) IconButton(onPressed: _downloadSelected, tooltip: uiCopy('Download'), icon: const Icon(Icons.download_outlined)),
-                IconButton(onPressed: _forwardSelected, tooltip: uiCopy('Forward'), icon: const Icon(Icons.shortcut)),
-                IconButton(onPressed: _dropSelected, tooltip: uiCopy('Delete notes'), icon: const Icon(Icons.delete_outline)),
-                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
-              ]
-            : [
-                IconButton(onPressed: gone ? null : _refill, tooltip: uiCopy('Add ❍'), icon: const Icon(Icons.bluetooth)),
-              ],
-        bottom: loaded
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(32),
-                child: BalanceBar(balance: balance, aside: cost == null ? null : costAside(noteUnits(cost!, unit))),
-              )
-            : null,
+        ),
+        actions: [
+          Swap(
+            child: picking
+                ? Row(
+                    key: const ValueKey('pick-actions'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_pickedHasText) IconButton(onPressed: _copySelected, tooltip: uiCopy('Copy'), icon: const Icon(Icons.copy)),
+                      if (_pickedHasMedia) IconButton(onPressed: _downloadSelected, tooltip: uiCopy('Download'), icon: const Icon(Icons.download_outlined)),
+                      IconButton(onPressed: _forwardSelected, tooltip: uiCopy('Forward'), icon: const Icon(Icons.shortcut)),
+                      IconButton(onPressed: _dropSelected, tooltip: uiCopy('Delete notes'), icon: const Icon(Icons.delete_outline)),
+                      IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
+                    ],
+                  )
+                : IconButton(key: const ValueKey('refill'), onPressed: gone ? null : _refill, tooltip: uiCopy('Add ❍'), icon: const Icon(Icons.bluetooth)),
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(32),
+          child: AnimatedOpacity(
+            opacity: loaded ? 1 : 0,
+            duration: luarMove,
+            child: BalanceBar(balance: balance, aside: cost == null ? null : costAside(noteUnits(cost!, unit))),
+          ),
+        ),
       ),
       body: Stack(
         children: [
           Column(
             children: [
-              if (loaded && emptyPad)
-                Padding(
+              Reveal(
+                show: loaded && emptyPad,
+                child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(uiCopy('This chat has no luarzinho yet. Meet again and add some.')),
                 ),
-              if ('${balance['warning'] ?? ''}'.isNotEmpty)
-                Container(
+              ),
+              Reveal(
+                show: '${balance['warning'] ?? ''}'.isNotEmpty,
+                child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
                   child: Text(uiCopy('${balance['warning']}')),
                 ),
-              if (nudge)
-                Container(
+              ),
+              Reveal(
+                show: nudge,
+                child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
@@ -1281,21 +1356,25 @@ class _ChatPageState extends State<ChatPage> {
                       const SizedBox(height: 8),
                       OutlinedButton(
                         onPressed: gifting ? null : _gift,
-                        child: gifting
-                            ? Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const LuarMotion(size: 16),
-                                  const SizedBox(width: 8),
-                                  Text(uiCopy('Handing over one block')),
-                                ],
-                              )
-                            : Text(uiCopy('Hand over one block')),
+                        child: Swap(
+                          child: gifting
+                              ? Row(
+                                  key: const ValueKey('gifting'),
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const LuarMotion(size: 16),
+                                    const SizedBox(width: 8),
+                                    Text(uiCopy('Handing over one block')),
+                                  ],
+                                )
+                              : Text(uiCopy('Hand over one block'), key: const ValueKey('gift')),
+                        ),
                       ),
                     ],
                   ),
                 ),
-              if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
+              ),
+              Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.all(12), child: Text(error))),
               Expanded(
                 child: RefreshIndicator(
                   color: lime,
@@ -1307,13 +1386,17 @@ class _ChatPageState extends State<ChatPage> {
                     if (metrics.axis != Axis.vertical) return false;
                     return metrics.extentAfter <= 0.0 || metrics.maxScrollExtent <= 0.0;
                   },
-                  child: !loaded
+                  child: Swap(
+                    duration: luarMove,
+                    child: !loaded
                     ? ListView(
+                        key: const ValueKey('opening'),
                         physics: const AlwaysScrollableScrollPhysics(),
                         children: [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: uiCopy('Opening this chat'))))],
                       )
                     : gone
                     ? ListView(
+                        key: const ValueKey('gone'),
                         physics: const AlwaysScrollableScrollPhysics(),
                         children: [
                           Padding(
@@ -1324,12 +1407,14 @@ class _ChatPageState extends State<ChatPage> {
                       )
                     : quiet
                         ? ListView(
+                            key: const ValueKey('quiet'),
                             physics: const AlwaysScrollableScrollPhysics(),
                             children: [
                               Padding(padding: const EdgeInsets.all(24), child: Text(uiCopy('No notes in this chat yet.'), textAlign: TextAlign.center)),
                             ],
                           )
                         : ListView.builder(
+                            key: const ValueKey('notes'),
                             controller: _list,
                             reverse: true,
                             physics: const AlwaysScrollableScrollPhysics(),
@@ -1340,8 +1425,10 @@ class _ChatPageState extends State<ChatPage> {
                               final id = '${message['id']}';
                               final status = '${message['status']}';
                               final inFlight = status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error';
-                              return _Bubble(
+                              return Arrive(
                                 key: ValueKey(id),
+                                play: _freshNotes.contains(id),
+                                child: _Bubble(
                                 message: message,
                                 media: _media,
                                 unit: unit,
@@ -1365,21 +1452,25 @@ class _ChatPageState extends State<ChatPage> {
                                         final file = await _media(part);
                                         if (file != null) await openAttachment(file);
                                       },
+                              ),
                               );
                             },
                           ),
+                  ),
                 ),
               ),
-              if (gone)
-                const SizedBox.shrink()
-              else
-              Container(
+              Reveal(
+                show: !gone,
+                child: Container(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                 decoration: const BoxDecoration(border: Border(top: BorderSide(color: lime, width: 2))),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (attachments.isNotEmpty) ...[
+                    Reveal(
+                      show: attachments.isNotEmpty,
+                      child: Column(
+                        children: [
                       const SizedBox(height: 8),
                       SizedBox(
                         height: 96,
@@ -1425,14 +1516,18 @@ class _ChatPageState extends State<ChatPage> {
                           },
                         ),
                       ),
-                    ],
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     AnimatedSize(
-                      duration: const Duration(milliseconds: 140),
-                      curve: Curves.easeOut,
+                      duration: luarMove,
+                      curve: Curves.easeOutCubic,
                       alignment: Alignment.bottomCenter,
-                      child: recordingVoice || recordingCircle
+                      child: Swap(
+                        child: recordingVoice || recordingCircle
                           ? Row(
+                              key: const ValueKey('recording'),
                               children: [
                                 TextButton(onPressed: () => recordingCircle ? _stopCircle(keep: false) : _stopVoice(keep: false), child: Text(uiCopy('Cancel'))),
                                 const LuarMotion(size: 18),
@@ -1442,13 +1537,18 @@ class _ChatPageState extends State<ChatPage> {
                               ],
                             )
                           : Row(
+                              key: const ValueKey('compose'),
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
                                   onPressed: sending || compressing ? null : _attachMenu,
                                   tooltip: uiCopy('Attach'),
-                                  icon: compressing ? const LuarMotion(size: 18) : const Icon(Icons.attach_file, color: lime),
+                                  icon: Swap(
+                                    child: compressing
+                                        ? const LuarMotion(key: ValueKey('compress'), size: 18)
+                                        : const Icon(Icons.attach_file, key: ValueKey('attach'), color: lime),
+                                  ),
                                 ),
                                 Expanded(
                                   child: TextField(
@@ -1473,20 +1573,25 @@ class _ChatPageState extends State<ChatPage> {
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
                                   onPressed: _canSend ? _sendText : null,
-                                  icon: sending
-                                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: lime))
-                                      : Icon(Icons.send, color: _canSend ? lime : lime.withValues(alpha: 0.35)),
+                                  icon: Swap(
+                                    child: sending
+                                        ? const SizedBox(key: ValueKey('sending'), width: 18, height: 18, child: LuarMotion(size: 18))
+                                        : Icon(Icons.send, key: const ValueKey('send'), color: _canSend ? lime : lime.withValues(alpha: 0.35)),
+                                  ),
                                 ),
                               ],
                             ),
+                      ),
                     ),
                   ],
                 ),
+              ),
               ),
             ],
           ),
           if (recordingCircle && _circleCam != null && _circleCam!.value.isInitialized)
             Positioned.fill(
+              child: Arrive(
               child: ColoredBox(
                 color: const Color(0xCC1E1E1E),
                 child: Center(
@@ -1499,8 +1604,16 @@ class _ChatPageState extends State<ChatPage> {
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            ClipOval(child: CameraPreview(_circleCam!)),
-                            if (_circlePaused) const Center(child: Icon(Icons.pause, color: lime, size: 56)),
+                            ClipOval(
+                              child: _circlePaused && _circleStill != null
+                                  ? Image.memory(_circleStill!, fit: BoxFit.cover, gaplessPlayback: true)
+                                  : CameraPreview(_circleCam!),
+                            ),
+                            AnimatedOpacity(
+                              opacity: _circlePaused ? 1 : 0,
+                              duration: luarQuick,
+                              child: const Center(child: Icon(Icons.pause, color: lime, size: 56)),
+                            ),
                           ],
                         ),
                       ),
@@ -1520,6 +1633,7 @@ class _ChatPageState extends State<ChatPage> {
                     ],
                   ),
                 ),
+              ),
               ),
             ),
         ],
@@ -1603,7 +1717,14 @@ class _AttachPreviewState extends State<_AttachPreview> {
               Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(widget.playing ? Icons.pause : (playable ? Icons.play_arrow : icon), color: lime, size: 22),
+                  Swap(
+                    child: Icon(
+                      widget.playing ? Icons.pause : (playable ? Icons.play_arrow : icon),
+                      key: ValueKey(widget.playing),
+                      color: lime,
+                      size: 22,
+                    ),
+                  ),
                   if (shot.kind == 'file' || shot.kind == 'audio')
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1625,7 +1746,6 @@ class _AttachPreviewState extends State<_AttachPreview> {
 
 class _Bubble extends StatelessWidget {
   const _Bubble({
-    super.key,
     required this.message,
     required this.media,
     required this.unit,
@@ -1688,15 +1808,18 @@ class _Bubble extends StatelessWidget {
         onLongPress: onHold,
         child: Stack(
           children: [
-            if (picked)
-              Positioned(
-                left: mine ? null : 0,
-                right: mine ? 0 : null,
-                top: 0,
-                bottom: 0,
-                width: 4,
+            Positioned(
+              left: mine ? null : 0,
+              right: mine ? 0 : null,
+              top: 0,
+              bottom: 0,
+              width: 4,
+              child: AnimatedOpacity(
+                opacity: picked ? 1 : 0,
+                duration: luarQuick,
                 child: const ColoredBox(color: lime),
               ),
+            ),
             Align(
               alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
               child: Container(
@@ -1714,21 +1837,28 @@ class _Bubble extends StatelessWidget {
                         if ((kind == 'bundle' || kind == 'image') && text.isNotEmpty) Text(text),
                         if (kind != 'sticker' && kind != 'image' && kind != 'bundle') Text(text),
                         const SizedBox(height: 4),
-                        Text(
-                          noteMeta(
-                            (message['at'] as num?)?.toInt() ?? 0,
-                            mine ? status : '',
-                            noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit),
+                        Swap(
+                          child: Text(
+                            noteMeta(
+                              (message['at'] as num?)?.toInt() ?? 0,
+                              mine ? status : '',
+                              noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit),
+                            ),
+                            key: ValueKey('$status-${message['at']}'),
+                            style: TextStyle(color: foreground, fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()]),
                           ),
-                          style: TextStyle(color: foreground, fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()]),
                         ),
-                        if (mine && status == 'sending' || mine && (status == 'pending' || status == 'draft'))
-                          Padding(padding: const EdgeInsets.only(top: 2), child: LuarMotion(size: 12, color: foreground)),
-                        if (onCancel != null)
-                          GestureDetector(
+                        Reveal(
+                          show: mine && (status == 'sending' || status == 'pending' || status == 'draft'),
+                          child: Padding(padding: const EdgeInsets.only(top: 2), child: LuarMotion(size: 12, color: foreground)),
+                        ),
+                        Reveal(
+                          show: onCancel != null,
+                          child: GestureDetector(
                             onTap: onCancel,
                             child: Text(uiCopy('Cancel'), style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
                           ),
+                        ),
                       ],
                     ),
                   ),
@@ -2377,8 +2507,10 @@ class _SaveTile extends StatelessWidget {
                     alignment: Alignment.bottomCenter,
                     child: Text(clockLabel(part.secs), style: const TextStyle(color: lime, fontSize: 11)),
                   ),
-                if (on)
-                  const Align(
+                AnimatedOpacity(
+                  opacity: on ? 1 : 0,
+                  duration: luarQuick,
+                  child: const Align(
                     alignment: Alignment.topRight,
                     child: Padding(
                       padding: EdgeInsets.all(6),
@@ -2388,6 +2520,7 @@ class _SaveTile extends StatelessWidget {
                       ),
                     ),
                   ),
+                ),
               ],
             );
           },

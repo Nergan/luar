@@ -229,15 +229,15 @@ String? whenProblem(WhenSpan span, {required int born, required int now}) {
   return null;
 }
 
+const audioExtensions = [
+  'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'wma', 'aiff', 'aif', 'caf', 'amr', 'mka', 'weba', 'alac',
+];
+
 bool looksLikeAudio(String name) {
   final lower = name.toLowerCase();
-  return lower.endsWith('.mp3') ||
-      lower.endsWith('.m4a') ||
-      lower.endsWith('.aac') ||
-      lower.endsWith('.ogg') ||
-      lower.endsWith('.opus') ||
-      lower.endsWith('.wav') ||
-      lower.endsWith('.flac');
+  final dot = lower.lastIndexOf('.');
+  if (dot < 0 || dot == lower.length - 1) return false;
+  return audioExtensions.contains(lower.substring(dot + 1));
 }
 
 const playSpeeds = [0.25, 0.5, 1.0, 1.25, 2.0];
@@ -262,7 +262,8 @@ String clockLabel(int secs) {
 /// How full the bar is. One means this side still has every byte it was given.
 double stockFill(Map<String, dynamic> balance) {
   final left = (balance["left"] as num?)?.toInt() ?? 0;
-  final cap = (balance["cap"] as num?)?.toInt() ?? 0;
+  final base = (balance["bar_base"] as num?)?.toInt() ?? 0;
+  final cap = base > 0 ? base : ((balance["cap"] as num?)?.toInt() ?? 0);
   if (cap <= 0 || left <= 0) return 0;
   if (left >= cap) return 1;
   return left / cap;

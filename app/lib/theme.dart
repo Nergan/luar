@@ -22,6 +22,21 @@ ThemeData luarTheme() {
       onSecondary: ink,
     ),
     dividerColor: lime,
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: RiseFadeTransitions(),
+        TargetPlatform.iOS: RiseFadeTransitions(),
+        TargetPlatform.windows: RiseFadeTransitions(),
+        TargetPlatform.linux: RiseFadeTransitions(),
+        TargetPlatform.macOS: RiseFadeTransitions(),
+        TargetPlatform.fuchsia: RiseFadeTransitions(),
+      },
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: ink,
+      modalBackgroundColor: ink,
+      showDragHandle: false,
+    ),
     textTheme: base.textTheme.apply(bodyColor: lime, displayColor: lime),
     appBarTheme: const AppBarTheme(
       backgroundColor: ink,
@@ -75,4 +90,21 @@ ThemeData luarTheme() {
       shape: RoundedRectangleBorder(borderRadius: luarRadius, side: BorderSide(color: lime, width: 2)),
     ),
   );
+}
+
+/// Fade and a short rise when a screen opens.
+class RiseFadeTransitions extends PageTransitionsBuilder {
+  const RiseFadeTransitions();
+
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(begin: const Offset(0.04, 0), end: Offset.zero).animate(curved),
+        child: child,
+      ),
+    );
+  }
 }

@@ -333,7 +333,13 @@ class _VoiceBarState extends State<VoiceBar> {
             children: [
               IconButton(
                 onPressed: widget.file == null ? null : widget.onPlay,
-                icon: Icon(active && widget.play.playing ? Icons.pause : Icons.play_arrow, color: color),
+                icon: Swap(
+                  child: Icon(
+                    active && widget.play.playing ? Icons.pause : Icons.play_arrow,
+                    key: ValueKey(active && widget.play.playing),
+                    color: color,
+                  ),
+                ),
               ),
               Expanded(
                 child: SizedBox(
@@ -604,9 +610,19 @@ class _CirclePlayerState extends State<CirclePlayer> with SingleTickerProviderSt
                             const Center(child: Icon(Icons.play_arrow, color: lime, size: 36)),
                           ],
                         )
-                      : FittedBox(
-                          fit: BoxFit.cover,
-                          child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: VideoPlayer(video)),
+                      : Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.cover,
+                              child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: VideoPlayer(video)),
+                            ),
+                            AnimatedOpacity(
+                              opacity: _playing ? 0 : 1,
+                              duration: luarQuick,
+                              child: const Center(child: Icon(Icons.play_arrow, color: lime, size: 36)),
+                            ),
+                          ],
                         ),
                 ),
               ),

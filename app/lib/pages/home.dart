@@ -253,25 +253,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         title: Row(
           children: [
             Flexible(child: NickTitle(controller: _nick, online: online, onSubmitted: () => unawaited(_saveNick()))),
-            if (searching) ...[
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _search,
-                  focusNode: _searchFocus,
-                  decoration: const InputDecoration(
-                    hintText: '',
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    filled: false,
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 8),
-                  ),
-                  onChanged: _onSearch,
-                ),
-              ),
-            ],
+            AnimatedSize(
+              duration: luarMove,
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.centerLeft,
+              child: searching
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: SizedBox(
+                        width: 148,
+                        child: TextField(
+                          controller: _search,
+                          focusNode: _searchFocus,
+                          decoration: const InputDecoration(
+                            hintText: '',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            filled: false,
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          onChanged: _onSearch,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ],
         ),
         actions: [
@@ -303,41 +311,50 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         children: [
           Column(
             children: [
-          if (update != null)
-            Container(
+          Reveal(
+            show: update != null,
+            child: Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(uiCopy('luar ${update!.version} is ready.')),
+                  Text(uiCopy('luar ${update?.version ?? ''} is ready.')),
                   const SizedBox(height: 8),
-                  installing
-                      ? DownloadFill(label: uiCopy('Downloading ${(progress * 100).round()}%'), progress: progress)
-                      : FilledButton(onPressed: _install, child: Text(uiCopy('Install update'))),
+                  Swap(
+                    child: installing
+                        ? DownloadFill(key: const ValueKey('download'), label: uiCopy('Downloading ${(progress * 100).round()}%'), progress: progress)
+                        : FilledButton(key: const ValueKey('install'), onPressed: _install, child: Text(uiCopy('Install update'))),
+                  ),
                 ],
               ),
             ),
-          if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
+          ),
+          Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.all(12), child: Text(error))),
           Expanded(
             child: RefreshIndicator(
               color: lime,
               backgroundColor: ink,
               onRefresh: _reload,
-              child: !listed
+              child: Swap(
+                duration: luarMove,
+                child: !listed
                 ? ListView(
+                    key: const ValueKey('opening'),
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: uiCopy('Opening your chats'))))],
                   )
                 : query.trim().isNotEmpty && _visibleChats.isEmpty && found.isEmpty
                 ? ListView(
+                    key: const ValueKey('empty-search'),
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(24, 24, 24, 88),
                     children: [Text(uiCopy('Nothing found.'))],
                   )
                 : chats.isEmpty
                 ? ListView(
+                    key: const ValueKey('empty'),
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(24, 24, 24, 88),
                     children: [
@@ -345,19 +362,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ],
                   )
                 : ListView.builder(
+                    key: const ValueKey('chats'),
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.only(bottom: 88),
                     itemCount: _visibleChats.length + found.length,
                     itemBuilder: (context, index) {
                       if (index >= _visibleChats.length) {
                         final hit = found[index - _visibleChats.length];
-                        return ListTile(
+                        return Arrive(
+                          key: ValueKey('hit-${hit['id']}'),
+                          child: ListTile(
                           title: Text('${hit['text'] ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis),
                           subtitle: Text('${hit['name'] ?? ''} · ${whenLabel((hit['at'] as num?)?.toInt() ?? 0)}'),
                           onTap: () async {
                             await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${hit['conv']}', name: '${hit['name'] ?? ''}', jump: '${hit['id'] ?? ''}')));
                             await _reload();
                           },
+                        ),
                         );
                       }
                       final chat = _visibleChats[index];
@@ -367,7 +388,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       final status = gone ? '' : '${chat['preview_status'] ?? ''}';
                       final spent = noteUnits((chat['preview_cost'] as num?)?.toInt() ?? 0, unitOf(chat));
                       final costLabel = !gone && (status == 'sending' || status == 'mailbox' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
-                      return Vanish(
+                      return Arrive(
+                        key: ValueKey('${chat['conv']}'),
+                        child: Vanish(
                         hide: leaving.contains('${chat['conv']}'),
                         child: Container(
                         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
@@ -422,20 +445,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ],
                         ),
                         ),
+                        ),
                       );
                     },
                   ),
+              ),
             ),
           ),
             ],
           ),
-          if (!room)
-            Positioned(
-              left: 16,
-              right: 88,
-              bottom: 20 + MediaQuery.paddingOf(context).bottom,
+          Positioned(
+            left: 16,
+            right: 88,
+            bottom: 20 + MediaQuery.paddingOf(context).bottom,
+            child: Reveal(
+              show: !room,
               child: Text(uiCopy('Free some space. luar needs at least 256 kb plus a little left over.')),
             ),
+          ),
           Positioned(
             right: 16,
             bottom: 16 + MediaQuery.paddingOf(context).bottom,
@@ -460,31 +487,33 @@ class _ChatPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = preview.isEmpty ? uiCopy('No notes yet') : preview;
-    if (status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error') {
-      final mark = switch (status) {
-        'error' => Text(uiCopy('not delivered'), style: const TextStyle(fontSize: 14)),
-        'mailbox' => Text(uiCopy('at the mailbox'), style: const TextStyle(fontSize: 14)),
-        _ => const LuarMotion(size: 16),
-      };
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          mark,
-          if (costLabel.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Text(costLabel, style: const TextStyle(fontSize: 14)),
-          ],
-          const SizedBox(width: 12),
-          Flexible(child: Text(body, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        ],
-      );
-    }
+    final waiting = status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error';
     final word = switch (status) {
       'sent' => 'sent',
       'read' => 'seen',
       'held' => 'on this phone',
       _ => '',
     };
-    return Text(word.isEmpty ? body : '$word · $body', maxLines: 1, overflow: TextOverflow.ellipsis);
+    return Swap(
+      child: waiting
+          ? Row(
+              key: ValueKey(status),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                switch (status) {
+                  'error' => Text(uiCopy('not delivered'), style: const TextStyle(fontSize: 14)),
+                  'mailbox' => Text(uiCopy('at the mailbox'), style: const TextStyle(fontSize: 14)),
+                  _ => const LuarMotion(size: 16),
+                },
+                if (costLabel.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Text(costLabel, style: const TextStyle(fontSize: 14)),
+                ],
+                const SizedBox(width: 12),
+                Flexible(child: Text(body, maxLines: 1, overflow: TextOverflow.ellipsis)),
+              ],
+            )
+          : Text(word.isEmpty ? body : '$word · $body', key: ValueKey('$status-$body'), maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
   }
 }

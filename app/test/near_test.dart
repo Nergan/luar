@@ -94,6 +94,11 @@ void main() {
     final pad = decodeNear(padFrame(160, piece))! as PadMsg;
     expect(pad.offset, 160);
     expect(pad.bytes, piece);
+    expect(pad.epoch, 0);
+    final again = decodeNear(padFrame(160, piece, epoch: 2))! as PadMsg;
+    expect(again.epoch, 2);
+    expect(again.offset, 160);
+    expect(again.bytes, piece);
     expect((decodeNear(padAckFrame(320))! as PadAck).got, 320);
     expect(decodeNear(enoughFrame()), isA<EnoughMsg>());
     expect((decodeNear(keptFrame(262144))! as KeptMsg).bytes, 262144);

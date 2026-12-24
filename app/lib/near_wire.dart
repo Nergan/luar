@@ -129,9 +129,10 @@ class EntropyMsg extends NearMsg {
 }
 
 class PadMsg extends NearMsg {
-  PadMsg(this.offset, this.bytes);
+  PadMsg(this.offset, this.bytes, {this.epoch = 0});
   final int offset;
   final Uint8List bytes;
+  final int epoch;
 }
 
 class PadAck extends NearMsg {
@@ -186,7 +187,10 @@ Uint8List entropyFrame(List<int> bytes) => _typed(9, _fixed(bytes, 32));
 
 Uint8List busyFrame() => Uint8List.fromList([10]);
 
-Uint8List padFrame(int offset, List<int> bytes) => _typed(11, <int>[..._u32(offset), ...bytes]);
+Uint8List padFrame(int offset, List<int> bytes, {int epoch = 0}) {
+  if (epoch <= 0) return _typed(11, <int>[..._u32(offset), ...bytes]);
+  return _typed(15, <int>[epoch & 0xff, ..._u32(offset), ...bytes]);
+}
 
 Uint8List padAckFrame(int got) => _typed(12, _u32(got));
 
@@ -233,6 +237,9 @@ NearMsg? decodeNear(Uint8List bytes) {
     case 11:
       if (bytes.length < 5) return null;
       return PadMsg(_u32at(bytes, 1), Uint8List.fromList(bytes.sublist(5)));
+    case 15:
+      if (bytes.length < 6) return null;
+      return PadMsg(_u32at(bytes, 2), Uint8List.fromList(bytes.sublist(6)), epoch: bytes[1]);
     case 12:
       if (bytes.length < 5) return null;
       return PadAck(_u32at(bytes, 1));

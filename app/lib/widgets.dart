@@ -121,29 +121,32 @@ class BalanceBar extends StatelessWidget {
         child: SizedBox(
           height: height,
           width: double.infinity,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              const ColoredBox(color: ink),
-              letters(lime),
-              if (fill > 0)
-                ClipRect(
-                  clipper: _LeftClip(fill),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      const ColoredBox(color: lime),
-                      letters(ink),
-                    ],
+          child: SoftAmount(
+            value: fill,
+            builder: (context, shown) => Stack(
+              fit: StackFit.expand,
+              children: [
+                const ColoredBox(color: ink),
+                letters(lime),
+                if (shown > 0)
+                  ClipRect(
+                    clipper: _LeftClip(shown),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        const ColoredBox(color: lime),
+                        letters(ink),
+                      ],
+                    ),
+                  ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: lime, width: 2),
+                    borderRadius: luarRadius,
                   ),
                 ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: lime, width: 2),
-                  borderRadius: luarRadius,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -635,29 +638,32 @@ class DownloadFill extends StatelessWidget {
       child: SizedBox(
         height: 52,
         width: double.infinity,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            const ColoredBox(color: ink),
-            letters(lime),
-            if (fraction > 0)
-              ClipRect(
-                clipper: _LeftClip(fraction),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    const ColoredBox(key: Key('download-fill'), color: lime),
-                    letters(ink),
-                  ],
+        child: SoftAmount(
+          value: fraction,
+          builder: (context, shown) => Stack(
+            fit: StackFit.expand,
+            children: [
+              const ColoredBox(color: ink),
+              letters(lime),
+              if (shown > 0)
+                ClipRect(
+                  clipper: _LeftClip(shown),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const ColoredBox(key: Key('download-fill'), color: lime),
+                      letters(ink),
+                    ],
+                  ),
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: lime, width: 2),
+                  borderRadius: luarRadius,
                 ),
               ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(color: lime, width: 2),
-                borderRadius: luarRadius,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -764,13 +770,26 @@ class RoundMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: active ? lime : const Color(0x00000000),
-      shape: const CircleBorder(side: BorderSide(color: lime, width: 2)),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onPressed,
-        child: SizedBox(width: 84, height: 84, child: Icon(icon, color: active ? ink : lime, size: 36)),
+    return AnimatedContainer(
+      duration: luarQuick,
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: active ? lime : const Color(0x00000000),
+        shape: BoxShape.circle,
+        border: Border.all(color: lime, width: 2),
+      ),
+      child: Material(
+        color: const Color(0x00000000),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onPressed,
+          child: SizedBox(
+            width: 84,
+            height: 84,
+            child: Swap(child: Icon(icon, key: ValueKey(active), color: active ? ink : lime, size: 36)),
+          ),
+        ),
       ),
     );
   }
@@ -1204,8 +1223,11 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
             SizedBox(
               width: editing && bounded ? slot : fieldWidth,
               height: 32,
-              child: editing
+              child: Swap(
+                duration: luarMove,
+                child: editing
                   ? TextField(
+                      key: const ValueKey('edit'),
                       focusNode: _focus,
                       controller: widget.controller,
                       style: style,
@@ -1223,6 +1245,7 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
                       onSubmitted: (_) => widget.onSubmitted(),
                     )
                   : GestureDetector(
+                      key: const ValueKey('name'),
                       onTap: _edit,
                       child: ClipRect(
                         child: AnimatedBuilder(
@@ -1246,6 +1269,7 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
                         ),
                       ),
                     ),
+              ),
             ),
             const SizedBox(width: 8),
             OnlineDot(online: widget.online),
@@ -1285,6 +1309,117 @@ class ChatBalloon extends StatelessWidget {
       ),
     );
   }
+}
+
+const luarQuick = Duration(milliseconds: 160);
+const luarMove = Duration(milliseconds: 220);
+
+/// Cross-fade between two states of the same control. The child needs a key.
+class Swap extends StatelessWidget {
+  const Swap({super.key, required this.child, this.duration = luarQuick});
+  final Widget child;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: duration,
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(scale: Tween<double>(begin: 0.96, end: 1).animate(animation), child: child),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Opens and closes a banner without a sudden jump.
+class Reveal extends StatelessWidget {
+  const Reveal({super.key, required this.show, required this.child});
+  final bool show;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSize(
+      duration: luarMove,
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: AnimatedOpacity(
+        duration: luarQuick,
+        opacity: show ? 1 : 0,
+        child: show ? child : const SizedBox(width: double.infinity, height: 0),
+      ),
+    );
+  }
+}
+
+/// A first appearance. Later rebuilds of the same state stay still.
+class Arrive extends StatefulWidget {
+  const Arrive({super.key, required this.child, this.play = true});
+  final Widget child;
+  final bool play;
+
+  @override
+  State<Arrive> createState() => _ArriveState();
+}
+
+class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
+  late final AnimationController _enter;
+  late final Animation<double> _curve;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(vsync: this, duration: luarMove);
+    _curve = CurvedAnimation(parent: _enter, curve: Curves.easeOutCubic);
+    if (widget.play) {
+      _enter.forward();
+    } else {
+      _enter.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _enter.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _curve,
+      child: SlideTransition(
+        position: Tween<Offset>(begin: const Offset(0, 0.04), end: Offset.zero).animate(_curve),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// A fill that stays put on the first frame and then eases to the next value.
+class SoftAmount extends ImplicitlyAnimatedWidget {
+  const SoftAmount({super.key, required this.value, required this.builder, super.duration = luarMove, super.curve = Curves.easeOutCubic});
+  final double value;
+  final Widget Function(BuildContext context, double value) builder;
+
+  @override
+  AnimatedWidgetBaseState<SoftAmount> createState() => _SoftAmountState();
+}
+
+class _SoftAmountState extends AnimatedWidgetBaseState<SoftAmount> {
+  Tween<double>? _value;
+
+  @override
+  void forEachTween(TweenVisitor<dynamic> visitor) {
+    _value = visitor(_value, widget.value, (dynamic value) => Tween<double>(begin: value as double)) as Tween<double>?;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _value!.evaluate(animation));
 }
 
 /// A short fade and collapse for a row that is leaving.

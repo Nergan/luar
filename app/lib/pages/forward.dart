@@ -6,6 +6,7 @@ import '../format.dart';
 import '../press.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../widgets.dart';
 
 class ForwardPage extends StatefulWidget {
   const ForwardPage({super.key, required this.session, required this.conv, required this.ids});
@@ -174,9 +175,11 @@ class _ForwardPageState extends State<ForwardPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(uiCopy('Forward'))),
-      body: loading
-          ? const Center(child: CircularProgressIndicator(color: lime))
+      body: Swap(
+          child: loading
+          ? Center(key: const ValueKey('loading'), child: LuarMotion(size: 48, label: uiCopy('Opening chats')))
           : Column(
+              key: const ValueKey('list'),
               children: [
                 Padding(
                   padding: const EdgeInsets.all(16),
@@ -191,7 +194,7 @@ class _ForwardPageState extends State<ForwardPage> {
                         maxLines: 4,
                         decoration: InputDecoration(hintText: uiCopy('Add a note')),
                       ),
-                      if (error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(error)),
+                      Reveal(show: error.isNotEmpty, child: Padding(padding: const EdgeInsets.only(top: 8), child: Text(error))),
                     ],
                   ),
                 ),
@@ -205,7 +208,9 @@ class _ForwardPageState extends State<ForwardPage> {
                       final left = leftAfter[conv] ?? 0;
                       final enough = left >= 0 && cost > 0;
                       final on = chosen.contains(conv);
-                      return Container(
+                      return Arrive(
+                        key: ValueKey(conv),
+                        child: Container(
                         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
                         child: Column(
                           children: [
@@ -228,7 +233,7 @@ class _ForwardPageState extends State<ForwardPage> {
                                     )
                                   : Text('${chat['name']}'),
                               subtitle: Text('❍ costs ${groupedCount(cost)} · left ${groupedCount(left < 0 ? 0 : left)}'),
-                              trailing: Icon(on ? Icons.check_circle : Icons.circle_outlined, color: lime),
+                              trailing: Swap(child: Icon(on ? Icons.check_circle : Icons.circle_outlined, key: ValueKey(on), color: lime)),
                               onTap: enough || on
                                   ? () {
                                       setState(() {
@@ -244,6 +249,7 @@ class _ForwardPageState extends State<ForwardPage> {
                             ),
                           ],
                         ),
+                        ),
                       );
                     },
                   ),
@@ -252,11 +258,12 @@ class _ForwardPageState extends State<ForwardPage> {
                   padding: const EdgeInsets.all(16),
                   child: FilledButton(
                     onPressed: chosen.isEmpty || sending ? null : _send,
-                    child: Text(uiCopy(sending ? 'Sending' : 'Send')),
+                    child: Swap(child: Text(uiCopy(sending ? 'Sending' : 'Send'), key: ValueKey(sending))),
                   ),
                 ),
               ],
             ),
+          ),
     );
   }
 }
