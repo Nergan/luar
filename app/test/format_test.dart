@@ -6,22 +6,23 @@ void main() {
     expect(noteUnits(1, 1), 1);
     expect(noteUnits(160, 1), 160);
     expect(groupedCount(1000000), '1 000 000');
-    expect(notesLabel(1), '1 luarzinho');
-    expect(notesLabel(13106), '13 106 luarzinho');
-    expect(stockLabel({'notes': 4}), '4 luarzinho');
+    expect(notesLabel(1), '❍ 1');
+    expect(notesLabel(13106), '❍ 13 106');
+    expect(stockLabel({'notes': 4}), '❍ 4');
     expect(stockFill({'left': 50, 'cap': 200}), 0.25);
     expect(stockFill({'left': 0, 'cap': 200}), 0);
   });
 
   test('system copy is lowercase and keeps inverted marks', () {
     expect(uiCopy('Delete this chat?'), '¿ delete this chat ?');
+    expect(uiCopy('No notes in this chat yet.'), '· no notes in this chat yet ·');
     expect(uiCopy('Settings'), 'settings');
     expect(uiCopy('Keep the phones near each other. Read the name before you accept.'), 'keep the phones near each other. read the name before you accept.');
   });
 
   test('the cost aside stays short and has no edge dots', () {
-    expect(costAside(90), 'costs 90');
-    expect(costAside(13106), 'costs 13 106');
+    expect(costAside(90), 'costs ❍ 90');
+    expect(costAside(13106), 'costs ❍ 13 106');
     expect(costAside(90).contains('.'), isFalse);
   });
 
@@ -49,6 +50,8 @@ void main() {
     expect(whenProblem(parseWhen('25.12.26')!, born: born, now: now), 'That time has not happened yet.');
     expect(whenProblem(parseWhen('30.11.26')!, born: born, now: now), 'That time is older than this chat.');
     expect(whenProblem(parseWhen('24.12.26 17:00')!, born: born, now: now), isNull);
+    expect(whenProblem(parseWhen('24.12.26')!, born: born, now: now), isNull);
+    expect(noteMeta(now, 'read', 90), '24.12.26 18:00 · seen · ❍ 90');
     expect(looksLikeAudio('song.MP3'), isTrue);
     expect(looksLikeAudio('notes.pdf'), isFalse);
     expect(noteTime(0), '');

@@ -278,7 +278,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: Center(child: CalmNotice(text: 'Set both sliders to the same mark.'))),
     ));
-    expect(find.text('. set both sliders to the same mark .'), findsOneWidget);
+    expect(find.text('· set both sliders to the same mark ·'), findsOneWidget);
     final fade = find.descendant(of: find.byType(CalmNotice), matching: find.byType(FadeTransition));
     expect(tester.widget<FadeTransition>(fade).opacity.value, 0);
     await tester.pump(const Duration(milliseconds: 480));

@@ -211,14 +211,30 @@ class _ForwardPageState extends State<ForwardPage> {
                           children: [
                             ListTile(
                               enabled: enough || on,
-                              title: Text('${chat['name']}'),
-                              subtitle: Text(uiCopy('costs ${groupedCount(cost)}, ${groupedCount(left < 0 ? 0 : left)} left')),
+                              title: on
+                                  ? _MyselfMark(
+                                      name: '${chat['name']}',
+                                      mine: myself.contains(conv),
+                                      onTap: () {
+                                        setState(() {
+                                          if (myself.contains(conv)) {
+                                            myself.remove(conv);
+                                          } else {
+                                            myself.add(conv);
+                                          }
+                                        });
+                                        _quote();
+                                      },
+                                    )
+                                  : Text('${chat['name']}'),
+                              subtitle: Text(uiCopy('costs ${notesLabel(cost)}, ${notesLabel(left < 0 ? 0 : left)} left')),
                               trailing: Icon(on ? Icons.check_circle : Icons.circle_outlined, color: lime),
                               onTap: enough || on
                                   ? () {
                                       setState(() {
                                         if (on) {
                                           chosen.remove(conv);
+                                          myself.remove(conv);
                                         } else {
                                           chosen.add(conv);
                                         }
@@ -226,29 +242,6 @@ class _ForwardPageState extends State<ForwardPage> {
                                     }
                                   : null,
                             ),
-                            if (on)
-                              Pressable(
-                                onTap: () {
-                                  setState(() {
-                                    if (myself.contains(conv)) {
-                                      myself.remove(conv);
-                                    } else {
-                                      myself.add(conv);
-                                    }
-                                  });
-                                  _quote();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                                  child: Row(
-                                    children: [
-                                      Icon(myself.contains(conv) ? Icons.check_box : Icons.check_box_outline_blank, color: lime),
-                                      const SizedBox(width: 8),
-                                      Expanded(child: Text(uiCopy('Send as myself'))),
-                                    ],
-                                  ),
-                                ),
-                              ),
                           ],
                         ),
                       );
@@ -264,6 +257,47 @@ class _ForwardPageState extends State<ForwardPage> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _MyselfMark extends StatelessWidget {
+  const _MyselfMark({required this.name, required this.mine, required this.onTap});
+  final String name;
+  final bool mine;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Flexible(
+          child: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 160),
+            style: TextStyle(
+              color: lime,
+              fontSize: 16,
+              decoration: mine ? TextDecoration.lineThrough : TextDecoration.none,
+              decorationColor: lime,
+            ),
+            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+        const Text(' · '),
+        Pressable(
+          onTap: onTap,
+          child: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 160),
+            style: TextStyle(
+              color: lime,
+              fontSize: 16,
+              decoration: mine ? TextDecoration.underline : TextDecoration.none,
+              decorationColor: lime,
+            ),
+            child: const Text('me'),
+          ),
+        ),
+      ],
     );
   }
 }

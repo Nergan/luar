@@ -78,6 +78,11 @@ class _NearPageState extends State<NearPage> {
   Uint8List? remoteHash;
   Uint8List? repeat;
   NearAgree agree = const NearAgree(size: meetingPair, maxBytes: meetingPair);
+  bool localEnough = false;
+  bool remoteEnough = false;
+  bool cutting = false;
+  bool awaitingCut = false;
+  int generated = 0;
 
   @override
   void initState() {
@@ -238,6 +243,12 @@ class _NearPageState extends State<NearPage> {
       case HashMsg(:final hash):
         remoteHash = hash;
         unawaited(_flushPadInbox().then((_) => _commit()));
+      case EnoughMsg():
+        remoteEnough = true;
+        if (mounted) setState(() {});
+      case KeptMsg(:final bytes):
+        awaitingCut = true;
+        unawaited(_acceptKept(bytes));
       case HelloMsg():
         break;
     }
@@ -420,6 +431,7 @@ class _NearPageState extends State<NearPage> {
   Future<void> _pump() async {
     if (sending) return;
     sending = true;
+    var cut = false;
     try {
       while (mounted && phase == _Phase.generating) {
         if (!await _waitForPadWindow()) return;
@@ -433,8 +445,16 @@ class _NearPageState extends State<NearPage> {
         final offset = (step['offset'] as num?)?.toInt() ?? 0;
         sentStream = (step['got'] as num?)?.toInt() ?? sentStream;
         span = (step['span'] as num?)?.toInt() ?? span;
+        generated = (step['generated'] as num?)?.toInt() ?? generated;
         _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt(), handing: data.isNotEmpty);
+        if (await _maybeCut()) {
+          cut = true;
+          break;
+        }
         if (data.isNotEmpty) await _sendPiece(offset, data);
+        if (data.isEmpty && step['done'] != true) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
         if (step['done'] == true) {
           localHash = base64Decode('${step['hash_b64']}');
           final frame = hashFrame(localHash!);
@@ -449,6 +469,10 @@ class _NearPageState extends State<NearPage> {
       }
     } finally {
       sending = false;
+    }
+    if (cut) {
+      if (mounted && phase == _Phase.generating) unawaited(_pump());
+      return;
     }
     if (!mounted || phase != _Phase.generating) return;
     _swept = true;
@@ -490,7 +514,8 @@ class _NearPageState extends State<NearPage> {
 
   void _aimShared({int? filled, int? total, bool handing = false}) {
     if (role == 0 && !handing && localHash == null && (filled ?? 0) < (total ?? 0)) {
-      _showMeter(0);
+      final span = total ?? 0;
+      _showMeter(span <= 0 ? 0 : ((filled ?? 0) / span).clamp(0.0, 1.0));
       return;
     }
     final got = role == 0 ? gotStream : gotStream;
@@ -515,7 +540,7 @@ class _NearPageState extends State<NearPage> {
 
   Future<void> _takePadBody(int offset, Uint8List bytes) async {
     if (role != 1 || phase != _Phase.generating) return;
-    if (!padOpen) {
+    if (!padOpen || awaitingCut) {
       _earlyPad.add((offset, Uint8List.fromList(bytes)));
       return;
     }
@@ -653,8 +678,69 @@ class _NearPageState extends State<NearPage> {
   }
 
   double _fraction() {
-    if (agree.maxBytes <= meetingPair) return 1;
-    return ((agree.size - meetingPair) / (agree.maxBytes - meetingPair)).clamp(0.0, 1.0);
+    final ceiling = agree.floor + agree.maxBytes;
+    if (ceiling <= 0) return 1;
+    if (phase == _Phase.generating) {
+      final kept = agree.floor + (meter * agree.size);
+      final span = agree.floor + agree.size;
+      if (span <= 0) return 0;
+      return (kept / span).clamp(0.0, 1.0);
+    }
+    return ((agree.floor + agree.size) / ceiling).clamp(0.0, 1.0);
+  }
+
+  Future<void> _tapEnough() async {
+    if (phase != _Phase.generating || localEnough) return;
+    localEnough = true;
+    final frame = enoughFrame();
+    repeat = frame;
+    unawaited(link.send(frame));
+    if (mounted) setState(() {});
+  }
+
+  Future<bool> _maybeCut() async {
+    if (!localEnough || !remoteEnough || cutting || role != 0 || phase != _Phase.generating) return false;
+    if (generated < meetingPair) return false;
+    final kept = (generated ~/ meetingPair) * meetingPair;
+    if (kept >= agree.size) return false;
+    cutting = true;
+    final cut = await widget.session.command({'op': 'meet_cut', 'size': kept});
+    if (!mounted) return false;
+    if (cut['ok'] != true) {
+      cutting = false;
+      _stop('${cut['error']}');
+      return false;
+    }
+    agree = NearAgree(size: kept, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
+    final frame = keptFrame(kept);
+    repeat = frame;
+    unawaited(link.send(frame));
+    localHash = null;
+    remoteHash = null;
+    sentStream = 0;
+    gotStream = 0;
+    return true;
+  }
+
+  Future<void> _acceptKept(int bytes) async {
+    if (role != 1 || phase != _Phase.generating) return;
+    final cut = await widget.session.command({'op': 'meet_cut', 'size': bytes});
+    if (!mounted) return;
+    if (cut['ok'] != true) {
+      _stop('${cut['error']}');
+      return;
+    }
+    agree = NearAgree(size: bytes, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
+    gotStream = 0;
+    localHash = null;
+    remoteHash = null;
+    awaitingCut = false;
+    final early = List<(int, Uint8List)>.of(_earlyPad);
+    _earlyPad.clear();
+    for (final piece in early) {
+      await _queuePad(piece.$1, piece.$2);
+    }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -673,7 +759,7 @@ class _NearPageState extends State<NearPage> {
     return Scaffold(
       backgroundColor: ink,
       body: BorderDial(
-        progress: generating ? meter : _fraction(),
+        progress: _fraction(),
         maxBytes: agree.maxBytes,
         live: !generating && !frozen,
         frame: true,
@@ -686,8 +772,14 @@ class _NearPageState extends State<NearPage> {
               Text(bytesLabel(agree.floor + agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               if (agree.floor > 0) Text(uiCopy('Adding ${bytesLabel(agree.size)}'), style: const TextStyle(fontSize: 14)),
               const SizedBox(height: 28),
-              if (generating) LuarMotion(size: 36, label: uiCopy('Sharing the pad'))
-              else if (agree.mark == NearMark.theyLocked) ...[
+              if (generating) ...[
+                LuarMotion(size: 36, label: uiCopy('Sharing the pad')),
+                const SizedBox(height: 18),
+                TextButton(
+                  onPressed: localEnough ? null : _tapEnough,
+                  child: Text(uiCopy(localEnough ? (remoteEnough ? 'Enough' : 'Waiting for enough') : 'Enough')),
+                ),
+              ] else if (agree.mark == NearMark.theyLocked) ...[
                 RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
                 const SizedBox(height: 18),
                 RoundMark(icon: Icons.close, active: false, onPressed: _rejectLock),

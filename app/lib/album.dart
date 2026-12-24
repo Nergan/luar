@@ -262,6 +262,8 @@ class VoiceBar extends StatefulWidget {
     required this.onSeek,
     this.name = '',
     this.straight = false,
+    this.speed = 1,
+    this.onSpeed,
   });
   final File? file;
   final int secs;
@@ -273,6 +275,8 @@ class VoiceBar extends StatefulWidget {
   final ValueChanged<double> onSeek;
   final String name;
   final bool straight;
+  final double speed;
+  final VoidCallback? onSpeed;
 
   @override
   State<VoiceBar> createState() => _VoiceBarState();
@@ -344,9 +348,20 @@ class _VoiceBarState extends State<VoiceBar> {
           ),
           Padding(
             padding: const EdgeInsets.only(left: 12, bottom: 2),
-            child: Text(
-              size.isEmpty ? clockLabel(shown) : '${clockLabel(shown)}, $size',
-              style: TextStyle(color: color, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()]),
+            child: Row(
+              children: [
+                Text(
+                  size.isEmpty ? clockLabel(shown) : '${clockLabel(shown)}, $size',
+                  style: TextStyle(color: color, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()]),
+                ),
+                if (widget.onSpeed != null) ...[
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: widget.onSpeed,
+                    child: Text(speedLabel(widget.speed), style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ],
             ),
           ),
         ],
@@ -435,12 +450,18 @@ class CirclePlayer extends StatefulWidget {
     required this.mine,
     required this.active,
     required this.onClaim,
+    this.thumb,
+    this.speed = 1,
+    this.onSpeed,
   });
   final File? file;
   final int secs;
   final bool mine;
   final bool active;
   final VoidCallback onClaim;
+  final Uint8List? thumb;
+  final double speed;
+  final VoidCallback? onSpeed;
 
   @override
   State<CirclePlayer> createState() => _CirclePlayerState();
@@ -449,52 +470,64 @@ class CirclePlayer extends StatefulWidget {
 class _CirclePlayerState extends State<CirclePlayer> {
   VideoPlayerController? _video;
   bool _ready = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _open();
-  }
+  int _shownMs = -1;
+  bool _playing = false;
 
   @override
   void didUpdateWidget(CirclePlayer old) {
     super.didUpdateWidget(old);
     if (old.file?.path != widget.file?.path) {
-      _open();
+      _drop();
     } else if (!widget.active && _video?.value.isPlaying == true) {
       _video?.pause();
+    } else if (old.speed != widget.speed && _video != null) {
+      _video!.setPlaybackSpeed(widget.speed);
     }
   }
 
-  Future<void> _open() async {
+  Future<void> _drop() async {
     await _video?.dispose();
     _video = null;
     _ready = false;
+    _shownMs = -1;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _open() async {
     final file = widget.file;
-    if (file == null) {
-      if (mounted) setState(() {});
-      return;
-    }
+    if (file == null || _video != null) return;
     final controller = VideoPlayerController.file(file);
     _video = controller;
     await controller.initialize();
     await controller.setLooping(false);
-    controller.addListener(() {
-      if (mounted) setState(() {});
-    });
+    await controller.setPlaybackSpeed(widget.speed);
+    controller.addListener(_tick);
     if (mounted) setState(() => _ready = true);
+  }
+
+  void _tick() {
+    final video = _video;
+    if (!mounted || video == null) return;
+    final ms = video.value.position.inMilliseconds;
+    final playing = video.value.isPlaying;
+    if (playing == _playing && (ms - _shownMs).abs() < 200) return;
+    _playing = playing;
+    _shownMs = ms;
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _video?.removeListener(_tick);
     _video?.dispose();
     super.dispose();
   }
 
   Future<void> _toggle() async {
+    widget.onClaim();
+    if (_video == null) await _open();
     final video = _video;
     if (video == null || !_ready) return;
-    widget.onClaim();
     if (video.value.isPlaying) {
       await video.pause();
     } else {
@@ -504,6 +537,7 @@ class _CirclePlayerState extends State<CirclePlayer> {
   }
 
   Future<void> _seek(double turn) async {
+    if (_video == null) await _open();
     final video = _video;
     if (video == null || !_ready) return;
     widget.onClaim();
@@ -520,36 +554,67 @@ class _CirclePlayerState extends State<CirclePlayer> {
     final total = video?.value.duration ?? Duration(seconds: widget.secs);
     final position = video?.value.position ?? Duration.zero;
     final progress = total.inMilliseconds <= 0 ? 0.0 : (position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
-    return SizedBox(
-      width: 196,
-      height: 196,
-      child: GestureDetector(
-        onTap: _toggle,
-        onPanUpdate: (details) {
-          final box = context.findRenderObject() as RenderBox?;
-          if (box == null) return;
-          final local = box.globalToLocal(details.globalPosition);
-          final center = Offset(box.size.width / 2, box.size.height / 2);
-          final angle = atan2(local.dy - center.dy, local.dx - center.dx);
-          var turn = (angle + pi / 2) / (2 * pi);
-          if (turn < 0) turn += 1;
-          _seek(turn);
-        },
-        child: CustomPaint(
-          painter: _RingPainter(progress: progress, color: color),
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: ClipOval(
-              child: video == null || !_ready
-                  ? const ColoredBox(color: ink, child: Center(child: LuarMotion(size: 22)))
-                  : FittedBox(
-                      fit: BoxFit.cover,
-                      child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: VideoPlayer(video)),
-                    ),
+    final shown = video != null && _ready ? position.inSeconds : widget.secs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 196,
+          height: 196,
+          child: GestureDetector(
+            onTap: _toggle,
+            onPanUpdate: (details) {
+              final box = context.findRenderObject() as RenderBox?;
+              if (box == null) return;
+              final local = box.globalToLocal(details.globalPosition);
+              final center = Offset(box.size.width / 2, box.size.height / 2);
+              final angle = atan2(local.dy - center.dy, local.dx - center.dx);
+              var turn = (angle + pi / 2) / (2 * pi);
+              if (turn < 0) turn += 1;
+              _seek(turn);
+            },
+            child: CustomPaint(
+              painter: _RingPainter(progress: progress, color: color),
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: ClipOval(
+                  child: video == null || !_ready
+                      ? Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (widget.thumb != null)
+                              Image.memory(widget.thumb!, fit: BoxFit.cover, gaplessPlayback: true)
+                            else
+                              const ColoredBox(color: ink),
+                            const Center(child: Icon(Icons.play_arrow, color: lime, size: 36)),
+                          ],
+                        )
+                      : FittedBox(
+                          fit: BoxFit.cover,
+                          child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: VideoPlayer(video)),
+                        ),
+                ),
+              ),
             ),
           ),
         ),
-      ),
+        Padding(
+          padding: const EdgeInsets.only(top: 4, left: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(clockLabel(shown < 1 ? widget.secs : shown), style: TextStyle(color: color, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()])),
+              if (widget.onSpeed != null) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: widget.onSpeed,
+                  child: Text(speedLabel(widget.speed), style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -637,6 +702,7 @@ class _MediaViewerState extends State<MediaViewer> {
   late int _index;
   bool _chrome = true;
   VideoPlayerController? _video;
+  double _speed = 1;
 
   @override
   void initState() {
@@ -671,97 +737,132 @@ class _MediaViewerState extends State<MediaViewer> {
     _video = controller;
     await controller.initialize();
     await controller.setLooping(kind == 'circle');
+    await controller.setPlaybackSpeed(_speed);
     await controller.play();
     if (mounted) setState(() {});
+  }
+
+  Future<void> _cycleSpeed() async {
+    setState(() => _speed = nextSpeed(_speed));
+    await _video?.setPlaybackSpeed(_speed);
   }
 
   @override
   Widget build(BuildContext context) {
     final kind = widget.kinds[_index];
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _setChrome(!_chrome),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            PageView.builder(
-              controller: _pages,
-              itemCount: widget.files.length,
-              onPageChanged: (index) {
-                setState(() => _index = index);
-                _openVideo();
-              },
-              itemBuilder: (context, index) {
-                final file = widget.files[index];
-                final itemKind = widget.kinds[index];
-                if (itemKind == 'photo') {
-                  return InteractiveViewer(
-                    minScale: 1,
-                    maxScale: 4,
-                    child: SizedBox.expand(child: Image.file(file, fit: BoxFit.contain)),
-                  );
-                }
-                final video = index == _index ? _video : null;
-                if (video == null || !video.value.isInitialized) {
-                  return const Center(child: LuarMotion(size: 36));
-                }
-                final player = VideoPlayer(video);
-                if (itemKind == 'circle') {
-                  return Center(
-                    child: ClipOval(
-                      child: SizedBox(width: 280, height: 280, child: FittedBox(fit: BoxFit.cover, child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: player))),
-                    ),
-                  );
-                }
-                return Center(child: AspectRatio(aspectRatio: video.value.aspectRatio == 0 ? 1 : video.value.aspectRatio, child: player));
-              },
-            ),
-            IgnorePointer(
-              ignoring: !_chrome,
-              child: AnimatedOpacity(
-                opacity: _chrome ? 1 : 0,
-                duration: const Duration(milliseconds: 140),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      Container(
-                        color: const Color(0xCC1E1E1E),
-                        padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-                        child: Row(
+    final inset = ScreenPad.of(context);
+    final size = MediaQuery.sizeOf(context);
+    return OverflowBox(
+      alignment: Alignment.topLeft,
+      minWidth: size.width + inset.horizontal,
+      maxWidth: size.width + inset.horizontal,
+      minHeight: size.height + inset.vertical,
+      maxHeight: size.height + inset.vertical,
+      child: Transform.translate(
+        offset: Offset(-inset.left, -inset.top),
+        child: SizedBox(
+          width: size.width + inset.horizontal,
+          height: size.height + inset.vertical,
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            body: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _setChrome(!_chrome),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PageView.builder(
+                    controller: _pages,
+                    itemCount: widget.files.length,
+                    onPageChanged: (index) {
+                      setState(() => _index = index);
+                      _openVideo();
+                    },
+                    itemBuilder: (context, index) {
+                      final file = widget.files[index];
+                      final itemKind = widget.kinds[index];
+                      if (itemKind == 'photo') {
+                        return InteractiveViewer(
+                          minScale: 1,
+                          maxScale: 4,
+                          child: SizedBox.expand(child: Image.file(file, fit: BoxFit.contain, width: double.infinity, height: double.infinity)),
+                        );
+                      }
+                      final video = index == _index ? _video : null;
+                      if (video == null || !video.value.isInitialized) {
+                        return const Center(child: LuarMotion(size: 36));
+                      }
+                      final player = VideoPlayer(video);
+                      if (itemKind == 'circle') {
+                        final side = MediaQuery.sizeOf(context).shortestSide;
+                        return Center(
+                          child: ClipOval(
+                            child: SizedBox(width: side, height: side, child: FittedBox(fit: BoxFit.cover, child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: player))),
+                          ),
+                        );
+                      }
+                      return SizedBox.expand(
+                        child: FittedBox(
+                          fit: BoxFit.contain,
+                          child: SizedBox(width: video.value.size.width, height: video.value.size.height, child: player),
+                        ),
+                      );
+                    },
+                  ),
+                  IgnorePointer(
+                    ignoring: !_chrome,
+                    child: AnimatedOpacity(
+                      opacity: _chrome ? 1 : 0,
+                      duration: const Duration(milliseconds: 140),
+                      child: Padding(
+                        padding: inset,
+                        child: Column(
                           children: [
-                            IconButton(
-                              tooltip: uiCopy('Back'),
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.arrow_back, color: lime),
-                            ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            Container(
+                              color: const Color(0xCC1E1E1E),
+                              padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                              child: Row(
                                 children: [
-                                  Text(widget.who, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: lime, fontSize: 16)),
-                                  Text(widget.when, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: lime, fontSize: 12)),
+                                  IconButton(
+                                    tooltip: uiCopy('Back'),
+                                    onPressed: () => Navigator.of(context).pop(),
+                                    icon: const Icon(Icons.arrow_back, color: lime),
+                                  ),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(widget.who, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: lime, fontSize: 16)),
+                                        Text(widget.when, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: lime, fontSize: 12)),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: uiCopy('Close'),
+                                    onPressed: () => Navigator.of(context).pop(),
+                                    icon: const Icon(Icons.close, color: lime),
+                                  ),
                                 ],
                               ),
                             ),
-                            IconButton(
-                              tooltip: uiCopy('Close'),
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.close, color: lime),
-                            ),
+                            const Spacer(),
+                            if (kind == 'video' || kind == 'circle')
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
+                                child: GestureDetector(
+                                  onTap: _cycleSpeed,
+                                  child: Text(speedLabel(_speed), style: const TextStyle(color: lime, fontSize: 16, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
                           ],
                         ),
                       ),
-                      const Spacer(),
-                      if (kind == 'video' || kind == 'circle')
-                        const SizedBox(height: 24),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

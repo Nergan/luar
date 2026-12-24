@@ -119,11 +119,14 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
         );
         return ColoredBox(
           color: ink,
-          child: Padding(
-            padding: inset,
-            child: MediaQuery(
-              data: media.copyWith(padding: EdgeInsets.zero, viewPadding: EdgeInsets.zero),
-              child: child ?? const SizedBox.shrink(),
+          child: ScreenPad(
+            inset: inset,
+            child: Padding(
+              padding: inset,
+              child: MediaQuery(
+                data: media.copyWith(padding: EdgeInsets.zero, viewPadding: EdgeInsets.zero),
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         );

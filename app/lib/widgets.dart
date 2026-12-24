@@ -9,6 +9,17 @@ import 'format.dart';
 import 'online_dot.dart';
 import 'theme.dart';
 
+/// System insets that the app shell already applied as padding.
+class ScreenPad extends InheritedWidget {
+  const ScreenPad({super.key, required this.inset, required super.child});
+  final EdgeInsets inset;
+
+  static EdgeInsets of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<ScreenPad>()?.inset ?? EdgeInsets.zero;
+
+  @override
+  bool updateShouldNotify(ScreenPad old) => old.inset != inset;
+}
+
 class QrView extends StatelessWidget {
   const QrView({super.key, required this.modules, required this.width, this.light = lime, this.dark = ink});
   final List<int> modules;
@@ -86,64 +97,56 @@ class BalanceBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fill = stockFill(balance);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(dense ? 0 : 16, dense ? 6 : 0, dense ? 0 : 16, dense ? 0 : 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            height: 10,
-            width: double.infinity,
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: ink,
-              borderRadius: luarRadius,
-              border: Border.all(color: lime, width: 2),
+    final stock = stockLabel(balance);
+    final label = aside == null || aside!.isEmpty ? stock : '$stock · $aside';
+    final height = dense ? 16.0 : 22.0;
+    final font = dense ? 10.0 : 12.0;
+    Widget letters(Color color) => Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(color: color, fontSize: font, fontWeight: FontWeight.w600, fontFeatures: const [FontFeature.tabularFigures()]),
+              ),
             ),
-            child: fill <= 0
-                ? null
-                : Align(
-                    alignment: Alignment.centerLeft,
-                    child: FractionallySizedBox(widthFactor: fill, heightFactor: 1, child: const ColoredBox(color: lime)),
-                  ),
           ),
-          const SizedBox(height: 4),
-          Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
-          SizedBox(
-            height: 18,
-            child: aside == null || aside!.isEmpty
-                ? null
-                : Align(
-                    alignment: Alignment.centerLeft,
-                    child: _CostMark(text: aside!),
+        );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(dense ? 0 : 16, dense ? 6 : 2, dense ? 0 : 16, dense ? 0 : 6),
+      child: ClipRRect(
+        borderRadius: luarRadius,
+        child: SizedBox(
+          height: height,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              const ColoredBox(color: ink),
+              letters(lime),
+              if (fill > 0)
+                ClipRect(
+                  clipper: _LeftClip(fill),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const ColoredBox(color: lime),
+                      letters(ink),
+                    ],
                   ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CostMark extends StatelessWidget {
-  const _CostMark({required this.text});
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    const style = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]);
-    return Stack(
-      children: [
-        Text(
-          text,
-          style: style.copyWith(
-            foreground: Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 3
-              ..color = lime,
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: lime, width: 2),
+                  borderRadius: luarRadius,
+                ),
+              ),
+            ],
           ),
         ),
-        Text(text, style: style.copyWith(color: ink)),
-      ],
+      ),
     );
   }
 }

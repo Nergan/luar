@@ -66,7 +66,11 @@ class _ChatPageState extends State<ChatPage> {
   String? _playingVoice;
   String? _playingCircle;
   PlayMark play = const PlayMark();
-  String? _jumpId;
+  String? _around;
+  double _speed = 1;
+  final _queueVoice = AudioPlayer();
+  String? _queuePlaying;
+  final _queueFiles = <int, File>{};
   final _recorder = AudioRecorder();
   bool recordingVoice = false;
   bool recordingCircle = false;
@@ -83,7 +87,7 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     title = widget.name;
-    _jumpId = widget.jump;
+    _around = widget.jump;
     _text.addListener(_onCompose);
     unawaited(widget.session.command({'op': 'hold', 'conv': widget.conv}));
     unawaited(_loadMine());
@@ -115,6 +119,7 @@ class _ChatPageState extends State<ChatPage> {
     _compose.dispose();
     _list.dispose();
     unawaited(_voice.dispose());
+    unawaited(_queueVoice.dispose());
     unawaited(_recorder.dispose());
     unawaited(_circleCam?.dispose() ?? Future<void>.value());
     unawaited(widget.session.command({'op': 'release', 'conv': widget.conv}));
@@ -198,7 +203,8 @@ class _ChatPageState extends State<ChatPage> {
         balance['warning'] == next['warning'] &&
         balance['gift_nudge'] == next['gift_nudge'] &&
         balance['peer_gone'] == next['peer_gone'] &&
-        balance['notes'] == next['notes'];
+        balance['notes'] == next['notes'] &&
+        balance['cap'] == next['cap'];
   }
 
   Future<void> _showLocal({bool quiet = false}) async {
@@ -206,7 +212,7 @@ class _ChatPageState extends State<ChatPage> {
       'op': 'messages',
       'conv': widget.conv,
       'limit': 200,
-      if (_jumpId != null) 'around': _jumpId,
+      if (_around != null) 'around': _around,
     });
     if (!mounted || reply['ok'] != true) {
       if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.' && '${reply['error']}' != 'luar is still opening.') {
@@ -234,11 +240,11 @@ class _ChatPageState extends State<ChatPage> {
       if (selected.isEmpty) picking = false;
       error = '';
     });
-    final jump = _jumpId;
+    final jump = _around;
     if (jump != null && jump.isNotEmpty) {
-      _jumpId = null;
+      _around = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_jumpTo(jump));
+        if (mounted) unawaited(_scrollTo(jump));
       });
     }
   }
@@ -356,6 +362,7 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(leading: const Icon(Icons.image_outlined, color: lime), title: Text(uiCopy('Photo')), onTap: () => Navigator.pop(context, 'photo')),
             ListTile(leading: const Icon(Icons.videocam_outlined, color: lime), title: Text(uiCopy('Video')), onTap: () => Navigator.pop(context, 'video')),
             ListTile(leading: const Icon(Icons.insert_drive_file_outlined, color: lime), title: Text(uiCopy('File')), onTap: () => Navigator.pop(context, 'file')),
+            ListTile(leading: const Icon(Icons.audiotrack, color: lime), title: Text(uiCopy('Audio')), onTap: () => Navigator.pop(context, 'audio')),
             ListTile(leading: const Icon(Icons.mic_none, color: lime), title: Text(uiCopy('Voice')), onTap: () => Navigator.pop(context, 'voice')),
             ListTile(leading: const Icon(Icons.radio_button_checked, color: lime), title: Text(uiCopy('Circle')), onTap: () => Navigator.pop(context, 'circle')),
           ],
@@ -365,6 +372,7 @@ class _ChatPageState extends State<ChatPage> {
     if (choice == 'photo') await _attachPhotos();
     if (choice == 'video') await _attachVideo();
     if (choice == 'file') await _attachFiles();
+    if (choice == 'audio') await _attachAudio();
     if (choice == 'voice') await _startVoice();
     if (choice == 'circle') await _startCircle();
   }
@@ -446,9 +454,22 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _attachAudio() async {
+    if (!_canAttach()) return;
+    const audio = XTypeGroup(label: 'audio', extensions: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'flac']);
+    final picked = await openFiles(acceptedTypeGroups: const [audio]);
+    if (picked.isEmpty || !mounted) return;
+    await _takeFiles(picked, audioOnly: true);
+  }
+
   Future<void> _attachFiles() async {
     if (!_canAttach()) return;
     final picked = await openFiles();
+    if (picked.isEmpty || !mounted) return;
+    await _takeFiles(picked);
+  }
+
+  Future<void> _takeFiles(List<XFile> picked, {bool audioOnly = false}) async {
     if (picked.isEmpty || !mounted) return;
     final ready = <_Shot>[];
     for (final file in picked) {
@@ -465,6 +486,7 @@ class _ChatPageState extends State<ChatPage> {
         continue;
       }
       final audio = looksLikeAudio(file.name);
+      if (audioOnly && !audio) continue;
       var secs = 0;
       if (audio) {
         final dir = await getTemporaryDirectory();
@@ -503,12 +525,16 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final info = await VideoCompressor.getMediaInfo(path);
       secs = info.duration.inSeconds.clamp(0, 3600);
-      if (info.fileSize <= room && info.fileSize <= bundleMaxBytes) {
+      if (!circle && info.fileSize <= room && info.fileSize <= bundleMaxBytes) {
         final bytes = await File(path).readAsBytes();
-        return _Shot(_shotSeq++, circle ? 'circle' : 'video', bytes, secs: secs, name: circle ? '' : path.split(RegExp(r'[\\/]')).last);
+        return _Shot(_shotSeq++, 'video', bytes, secs: secs, name: path.split(RegExp(r'[\\/]')).last);
+      }
+      if (circle && info.fileSize <= room && info.fileSize <= 400000) {
+        final bytes = await File(path).readAsBytes();
+        return _Shot(_shotSeq++, 'circle', bytes, secs: secs);
       }
     } catch (_) {}
-    for (final side in [720, 480, 360, 240]) {
+    for (final side in circle ? [480, 360, 240] : [720, 480, 360, 240]) {
       try {
         final task = VideoCompressor.compress(source, options: CompressOptions(maxShortSide: side, maxFrameRate: 24, includeAudio: true));
         final out = await task.result;
@@ -521,6 +547,12 @@ class _ChatPageState extends State<ChatPage> {
       } catch (_) {
         break;
       }
+    }
+    if (circle) {
+      try {
+        final bytes = await File(path).readAsBytes();
+        if (bytes.length <= room) return _Shot(_shotSeq++, 'circle', bytes, secs: secs);
+      } catch (_) {}
     }
     if (mounted) setState(() => error = uiCopy('That video is still too large for one send after compression.'));
     return null;
@@ -574,7 +606,11 @@ class _ChatPageState extends State<ChatPage> {
     _recordTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => recordSecs += 1);
-      if (recordSecs >= 60) unawaited(_stopVoice());
+      if (recordSecs >= 60) {
+        unawaited(_stopVoice());
+        return;
+      }
+      unawaited(_guardRecord(voice: true));
     });
   }
 
@@ -652,11 +688,16 @@ class _ChatPageState extends State<ChatPage> {
         recordingCircle = true;
         recordSecs = 0;
       });
+      _circleBusy = false;
       _recordTick?.cancel();
       _recordTick = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
         setState(() => recordSecs += 1);
-        if (recordSecs >= 60) unawaited(_stopCircle());
+        if (recordSecs >= 60) {
+          unawaited(_stopCircle());
+          return;
+        }
+        unawaited(_guardRecord(voice: false));
       });
     } catch (_) {
       if (mounted) setState(() => error = uiCopy('The circle could not start. Try again.'));
@@ -664,6 +705,18 @@ class _ChatPageState extends State<ChatPage> {
     } finally {
       if (!recordingCircle) _circleBusy = false;
     }
+  }
+
+  Future<void> _guardRecord({required bool voice}) async {
+    final left = (balance['media_left'] as num?)?.toInt() ?? (balance['left'] as num?)?.toInt() ?? 0;
+    final guess = voice ? 12000 + recordSecs * 5000 : 40000 + recordSecs * 220000;
+    if (left > 0 && guess < left) return;
+    if (voice) {
+      await _stopVoice();
+    } else {
+      await _stopCircle();
+    }
+    if (mounted) setState(() => error = uiCopy('This chat does not have enough pad left for a longer recording.'));
   }
 
   Future<void> _flipCircle() async {
@@ -838,11 +891,13 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     if (_playingVoice == part.id && !play.playing) {
+      await _voice.setPlaybackRate(_speed);
       await _voice.resume();
       if (mounted) setState(() => play = PlayMark(id: part.id, position: play.position, duration: play.duration, playing: true));
       return;
     }
     await _voice.stop();
+    await _voice.setPlaybackRate(_speed);
     await _voice.play(DeviceFileSource(file.path));
     if (mounted) {
       setState(() {
@@ -874,8 +929,11 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _jumpTo(String id) async {
-    _jumpId = id;
+    _around = id;
     await _showLocal();
+  }
+
+  Future<void> _scrollTo(String id) async {
     if (!mounted) return;
     final index = messages.indexWhere((item) => item['id'] == id);
     if (index < 0 || !_list.hasClients) return;
@@ -885,6 +943,53 @@ class _ChatPageState extends State<ChatPage> {
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOut,
     );
+  }
+
+  Future<void> _cycleSpeed() async {
+    final next = nextSpeed(_speed);
+    setState(() => _speed = next);
+    await _voice.setPlaybackRate(next);
+    await _queueVoice.setPlaybackRate(next);
+  }
+
+  Future<File> _shotFile(_Shot shot) async {
+    final cached = _queueFiles[shot.id];
+    if (cached != null && await cached.exists()) return cached;
+    final dir = await getTemporaryDirectory();
+    final ext = shot.kind == 'circle' || shot.kind == 'video' ? 'mp4' : shot.kind == 'photo' ? 'jpg' : 'm4a';
+    final file = File('${dir.path}/queue-${shot.id}.$ext');
+    await file.writeAsBytes(shot.bytes, flush: true);
+    _queueFiles[shot.id] = file;
+    return file;
+  }
+
+  Future<void> _playShot(_Shot shot) async {
+    if (shot.kind != 'voice' && shot.kind != 'audio' && shot.kind != 'circle') return;
+    final id = 'shot-${shot.id}';
+    if (_queuePlaying == id) {
+      await _queueVoice.stop();
+      if (mounted) setState(() => _queuePlaying = null);
+      return;
+    }
+    final file = await _shotFile(shot);
+    if (shot.kind == 'circle') {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => Dialog(
+          backgroundColor: ink,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: CirclePlayer(file: file, secs: shot.secs, mine: false, active: true, onClaim: () {}, speed: _speed, onSpeed: _cycleSpeed),
+          ),
+        ),
+      );
+      return;
+    }
+    await _queueVoice.stop();
+    await _queueVoice.setPlaybackRate(_speed);
+    await _queueVoice.play(DeviceFileSource(file.path));
+    if (mounted) setState(() => _queuePlaying = id);
   }
 
   Future<void> _openBrowse() async {
@@ -903,6 +1008,7 @@ class _ChatPageState extends State<ChatPage> {
       context,
       MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv, peer: peer, floor: cap)),
     );
+    balance = {};
     await _refresh();
   }
 
@@ -944,35 +1050,34 @@ class _ChatPageState extends State<ChatPage> {
                   children: [
                     Text(uiCopy('Choose what to save')),
                     const SizedBox(height: 12),
-                    GridView.builder(
-                      shrinkWrap: true,
-                      itemCount: rows.length,
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 8, crossAxisSpacing: 8),
-                      itemBuilder: (context, index) {
-                        final part = rows[index].part;
-                        final on = chosen.contains(part.id);
-                        return Pressable(
-                          onTap: () => setSheet(() {
-                            if (on) {
-                              chosen.remove(part.id);
-                            } else {
-                              chosen.add(part.id);
-                            }
-                          }),
-                          child: Container(
-                            decoration: BoxDecoration(border: Border.all(color: lime, width: 2), borderRadius: luarRadius, color: on ? lime : ink),
-                            alignment: Alignment.center,
-                            padding: const EdgeInsets.all(8),
-                            child: Text(
-                              part.name.isEmpty ? uiCopy(part.kind) : part.name,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: on ? ink : lime, fontSize: 12),
-                            ),
-                          ),
-                        );
-                      },
+                    SizedBox(
+                      height: MediaQuery.sizeOf(context).height * 0.55,
+                      child: _SaveMasonry(
+                        parts: rows.map((row) => row.part).toList(),
+                        chosen: chosen,
+                        media: _media,
+                        playing: _queuePlaying,
+                        onToggle: (id) => setSheet(() {
+                          if (chosen.contains(id)) {
+                            chosen.remove(id);
+                          } else {
+                            chosen.add(id);
+                          }
+                        }),
+                        onPlay: (part) async {
+                          final file = await _media(part);
+                          if (file == null) return;
+                          if (_queuePlaying == part.id) {
+                            await _queueVoice.stop();
+                            setSheet(() => _queuePlaying = null);
+                            return;
+                          }
+                          await _queueVoice.stop();
+                          await _queueVoice.setPlaybackRate(_speed);
+                          await _queueVoice.play(DeviceFileSource(file.path));
+                          setSheet(() => _queuePlaying = part.id);
+                        },
+                      ),
                     ),
                     const SizedBox(height: 12),
                     FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Save chosen'))),
@@ -1021,36 +1126,6 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _functions() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: ink,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.bluetooth, color: lime),
-              title: Text(uiCopy('Add luarzinho')),
-              onTap: () {
-                Navigator.pop(context);
-                _refill();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.search, color: lime),
-              title: Text(uiCopy('Search this chat')),
-              onTap: () {
-                Navigator.pop(context);
-                _openBrowse();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _openParts(Map<String, dynamic> message, ChatPart tapped) async {
     final parts = partsOf(message).where((part) => part.kind == 'photo' || part.kind == 'video' || part.kind == 'circle').toList();
     if (parts.isEmpty) return;
@@ -1086,6 +1161,9 @@ class _ChatPageState extends State<ChatPage> {
     final unit = unitOf(balance);
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 0,
+        toolbarHeight: 48,
+        shape: const Border(bottom: BorderSide(color: lime, width: 2)),
         title: picking
             ? Text(uiCopy('${selected.length} selected'))
             : Pressable(
@@ -1093,7 +1171,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: Row(
                   children: [
                     Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     OnlineDot(online: balance['peer_online'] == true),
                   ],
                 ),
@@ -1107,12 +1185,12 @@ class _ChatPageState extends State<ChatPage> {
                 IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
               ]
             : [
-                IconButton(onPressed: gone ? null : _refill, tooltip: uiCopy('Add luarzinho'), icon: const Icon(Icons.bluetooth)),
-                IconButton(onPressed: _functions, tooltip: uiCopy('Chat tools'), icon: const Icon(Icons.more_horiz)),
+                IconButton(onPressed: gone ? null : _refill, tooltip: uiCopy('Add ❍'), icon: const Icon(Icons.bluetooth)),
+                IconButton(onPressed: gone ? null : _openBrowse, tooltip: uiCopy('Search this chat'), icon: const Icon(Icons.search)),
               ],
         bottom: loaded
             ? PreferredSize(
-                preferredSize: const Size.fromHeight(62),
+                preferredSize: const Size.fromHeight(32),
                 child: BalanceBar(balance: balance, aside: cost == null ? null : costAside(noteUnits(cost!, unit))),
               )
             : null,
@@ -1214,6 +1292,8 @@ class _ChatPageState extends State<ChatPage> {
                                 playingVoice: _playingVoice,
                                 play: play,
                                 playingCircle: _playingCircle,
+                                speed: _speed,
+                                onSpeed: picking ? null : _cycleSpeed,
                                 onSeek: picking ? null : _seekVoice,
                                 onCircle: picking ? null : (id) => setState(() => _playingCircle = id),
                                 onPress: picking ? () => _toggle(id) : null,
@@ -1244,7 +1324,7 @@ class _ChatPageState extends State<ChatPage> {
                     if (attachments.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       SizedBox(
-                        height: 88,
+                        height: 96,
                         child: ReorderableListView.builder(
                           scrollDirection: Axis.horizontal,
                           buildDefaultDragHandles: false,
@@ -1264,7 +1344,11 @@ class _ChatPageState extends State<ChatPage> {
                                 padding: const EdgeInsets.only(right: 8),
                                 child: Stack(
                                   children: [
-                                    _AttachPreview(shot: shot),
+                                    _AttachPreview(
+                                      shot: shot,
+                                      playing: _queuePlaying == 'shot-${shot.id}',
+                                      onPlay: () => _playShot(shot),
+                                    ),
                                     Positioned(
                                       right: 0,
                                       top: 0,
@@ -1285,15 +1369,17 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                     ],
                     const SizedBox(height: 8),
-                    SizedBox(
-                      height: 56,
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 140),
+                      curve: Curves.easeOut,
+                      alignment: Alignment.bottomCenter,
                       child: recordingVoice || recordingCircle
                           ? Row(
                               children: [
+                                TextButton(onPressed: () => recordingCircle ? _stopCircle(keep: false) : _stopVoice(keep: false), child: Text(uiCopy('Cancel'))),
                                 const LuarMotion(size: 18),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(uiCopy(recordingCircle ? 'Recording a circle ${clockLabel(recordSecs)}' : 'Recording a voice message ${clockLabel(recordSecs)}'), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]))),
-                                TextButton(onPressed: () => recordingCircle ? _stopCircle(keep: false) : _stopVoice(keep: false), child: Text(uiCopy('Cancel'))),
                                 TextButton(onPressed: recordingCircle ? _stopCircle : _stopVoice, child: Text(uiCopy('Done'))),
                               ],
                             )
@@ -1314,7 +1400,16 @@ class _ChatPageState extends State<ChatPage> {
                                     maxLines: 6,
                                     keyboardType: TextInputType.multiline,
                                     textInputAction: TextInputAction.newline,
-                                    decoration: InputDecoration(hintText: uiCopy('Note')),
+                                    textAlignVertical: TextAlignVertical.center,
+                                    style: const TextStyle(height: 1.25, fontSize: 16),
+                                    decoration: InputDecoration(
+                                      hintText: uiCopy('Note'),
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                      border: const OutlineInputBorder(borderRadius: luarRadius, borderSide: BorderSide(color: lime, width: 2)),
+                                      enabledBorder: const OutlineInputBorder(borderRadius: luarRadius, borderSide: BorderSide(color: lime, width: 2)),
+                                      focusedBorder: const OutlineInputBorder(borderRadius: luarRadius, borderSide: BorderSide(color: lime, width: 2)),
+                                    ),
                                   ),
                                 ),
                                 IconButton(
@@ -1348,13 +1443,17 @@ class _ChatPageState extends State<ChatPage> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextButton(onPressed: () => _stopCircle(keep: false), child: Text(uiCopy('Cancel'))),
-                          IconButton(onPressed: _flipCircle, tooltip: uiCopy('Switch camera'), icon: const Icon(Icons.cameraswitch, color: lime)),
-                          TextButton(onPressed: _stopCircle, child: Text(uiCopy('Done'))),
-                        ],
+                      SizedBox(
+                        width: (MediaQuery.sizeOf(context).width - 48).clamp(240.0, 340.0),
+                        child: Row(
+                          children: [
+                            TextButton(onPressed: () => _stopCircle(keep: false), child: Text(uiCopy('Cancel'))),
+                            const Spacer(),
+                            IconButton(onPressed: _flipCircle, tooltip: uiCopy('Switch camera'), icon: const Icon(Icons.cameraswitch, color: lime)),
+                            const Spacer(),
+                            TextButton(onPressed: _stopCircle, child: Text(uiCopy('Done'))),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -1376,18 +1475,46 @@ class _Shot {
   final int secs;
 }
 
-class _AttachPreview extends StatelessWidget {
-  const _AttachPreview({required this.shot});
+class _AttachPreview extends StatefulWidget {
+  const _AttachPreview({required this.shot, required this.playing, required this.onPlay});
   final _Shot shot;
+  final bool playing;
+  final VoidCallback onPlay;
+
+  @override
+  State<_AttachPreview> createState() => _AttachPreviewState();
+}
+
+class _AttachPreviewState extends State<_AttachPreview> {
+  Uint8List? _thumb;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (widget.shot.kind != 'circle' && widget.shot.kind != 'video') return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/queue-${widget.shot.id}.mp4');
+      if (!await file.exists()) await file.writeAsBytes(widget.shot.bytes, flush: true);
+      final thumb = await VideoCompressor.getThumbnail(file.path, maxSide: 160);
+      if (mounted) setState(() => _thumb = thumb);
+    } catch (_) {}
+  }
 
   @override
   Widget build(BuildContext context) {
+    final shot = widget.shot;
     if (shot.kind == 'photo') {
       return ClipRRect(
         borderRadius: luarRadius,
         child: Image.memory(shot.bytes, width: 72, height: 72, fit: BoxFit.cover),
       );
     }
+    final playable = shot.kind == 'circle' || shot.kind == 'voice' || shot.kind == 'audio';
     final icon = switch (shot.kind) {
       'video' => Icons.videocam_outlined,
       'circle' => Icons.radio_button_checked,
@@ -1396,44 +1523,41 @@ class _AttachPreview extends StatelessWidget {
       'forward' => Icons.shortcut,
       _ => Icons.insert_drive_file_outlined,
     };
-    return Container(
-      width: 72,
-      height: 72,
-      decoration: BoxDecoration(border: Border.all(color: lime, width: 2), borderRadius: luarRadius),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, color: lime, size: 22),
-          if (shot.kind == 'file')
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Text(shot.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9)),
-            ),
-        ],
+    return Pressable(
+      onTap: playable ? widget.onPlay : null,
+      child: Container(
+        width: 72,
+        height: 88,
+        decoration: BoxDecoration(border: Border.all(color: lime, width: 2), borderRadius: luarRadius),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_thumb != null)
+              shot.kind == 'circle'
+                  ? ClipOval(child: Image.memory(_thumb!, fit: BoxFit.cover))
+                  : Image.memory(_thumb!, fit: BoxFit.cover)
+            else
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(widget.playing ? Icons.pause : (playable ? Icons.play_arrow : icon), color: lime, size: 22),
+                  if (shot.kind == 'file' || shot.kind == 'audio')
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(shot.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9)),
+                    ),
+                ],
+              ),
+            if (shot.kind == 'circle' || shot.secs > 0)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Text(clockLabel(shot.secs), style: const TextStyle(fontSize: 10, fontFeatures: [FontFeature.tabularFigures()])),
+              ),
+          ],
+        ),
       ),
     );
-  }
-}
-
-Widget _statusMark(String status, Color color) {
-  final style = TextStyle(color: color, fontSize: 11);
-  switch (status) {
-    case 'sending':
-    case 'pending':
-    case 'draft':
-      return LuarMotion(size: 12, color: color);
-    case 'error':
-      return Text(uiCopy('not delivered'), style: style);
-    case 'mailbox':
-      return Text(uiCopy('at the mailbox'), style: style);
-    case 'sent':
-      return Text(uiCopy('sent'), style: style);
-    case 'held':
-      return Text(uiCopy('on this phone'), style: style);
-    case 'read':
-      return Text(uiCopy('seen'), style: style);
-    default:
-      return const SizedBox.shrink();
   }
 }
 
@@ -1448,6 +1572,8 @@ class _Bubble extends StatelessWidget {
     required this.playingVoice,
     required this.play,
     required this.playingCircle,
+    required this.speed,
+    this.onSpeed,
     this.onPress,
     this.onHold,
     this.onCancel,
@@ -1466,6 +1592,8 @@ class _Bubble extends StatelessWidget {
   final String? playingVoice;
   final PlayMark play;
   final String? playingCircle;
+  final double speed;
+  final VoidCallback? onSpeed;
   final VoidCallback? onPress;
   final VoidCallback? onHold;
   final VoidCallback? onCancel;
@@ -1520,33 +1648,25 @@ class _Bubble extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (kind == 'sticker') StickerMark(id: text, onInk: mine),
-                        if (kind == 'image' || kind == 'bundle') _BundleBody(parts: parts, media: media, mine: mine, playingVoice: playingVoice, play: play, playingCircle: playingCircle, onOpen: onOpen, onVoice: onVoice, onSeek: onSeek, onCircle: onCircle, onFile: onFile),
+                        if (kind == 'image' || kind == 'bundle') _BundleBody(parts: parts, media: media, mine: mine, playingVoice: playingVoice, play: play, playingCircle: playingCircle, speed: speed, onSpeed: onSpeed, onOpen: onOpen, onVoice: onVoice, onSeek: onSeek, onCircle: onCircle, onFile: onFile),
                         if ((kind == 'bundle' || kind == 'image') && text.isNotEmpty) Text(text),
                         if (kind != 'sticker' && kind != 'image' && kind != 'bundle') Text(text),
                         const SizedBox(height: 4),
-                        Text(noteTime((message['at'] as num?)?.toInt() ?? 0), style: TextStyle(color: foreground, fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()])),
-                        if (mine)
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _statusMark(status, foreground),
-                              if (onCancel != null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0) ...[
-                                const SizedBox(width: 8),
-                                Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
-                              ],
-                              if (onCancel != null) ...[
-                                const SizedBox(width: 8),
-                                GestureDetector(
-                                  onTap: onCancel,
-                                  child: Text(uiCopy('Cancel'), style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
-                                ),
-                              ],
-                            ],
-                          )
-                        else if (noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
-                          Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
-                        if (mine && onCancel == null && noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit) > 0)
-                          Text(notesLabel(noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit)), style: TextStyle(color: foreground, fontSize: 11)),
+                        Text(
+                          noteMeta(
+                            (message['at'] as num?)?.toInt() ?? 0,
+                            mine ? status : '',
+                            noteUnits((message['cost'] as num?)?.toInt() ?? 0, unit),
+                          ),
+                          style: TextStyle(color: foreground, fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                        if (mine && status == 'sending' || mine && (status == 'pending' || status == 'draft'))
+                          Padding(padding: const EdgeInsets.only(top: 2), child: LuarMotion(size: 12, color: foreground)),
+                        if (onCancel != null)
+                          GestureDetector(
+                            onTap: onCancel,
+                            child: Text(uiCopy('Cancel'), style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
+                          ),
                       ],
                     ),
                   ),
@@ -1569,6 +1689,8 @@ class _BundleBody extends StatelessWidget {
     required this.playingVoice,
     required this.play,
     required this.playingCircle,
+    required this.speed,
+    this.onSpeed,
     this.onOpen,
     this.onVoice,
     this.onSeek,
@@ -1581,6 +1703,8 @@ class _BundleBody extends StatelessWidget {
   final String? playingVoice;
   final PlayMark play;
   final String? playingCircle;
+  final double speed;
+  final VoidCallback? onSpeed;
   final void Function(ChatPart part)? onOpen;
   final Future<void> Function(ChatPart part)? onVoice;
   final Future<void> Function(ChatPart part, double turn)? onSeek;
@@ -1611,14 +1735,14 @@ class _BundleBody extends StatelessWidget {
           if (part.kind == 'circle')
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: _CircleLoader(part: part, media: media, mine: mine, active: playingCircle == part.id, onClaim: onCircle == null ? null : () => onCircle!(part.id)),
+              child: _CircleLoader(part: part, media: media, mine: mine, active: playingCircle == part.id, speed: speed, onSpeed: onSpeed, onClaim: onCircle == null ? null : () => onCircle!(part.id)),
             )
           else if (part.kind == 'voice' || part.kind == 'audio')
-            _VoiceLoader(part: part, media: media, mine: mine, play: play, onVoice: onVoice, onSeek: onSeek)
+            _VoiceLoader(part: part, media: media, mine: mine, play: play, speed: speed, onSpeed: onSpeed, onVoice: onVoice, onSeek: onSeek)
           else if (part.kind == 'file')
             FileRow(name: part.name, mine: mine, onOpen: onFile == null ? null : () => onFile!(part))
           else if (part.kind == 'forward')
-            _ForwardLoader(part: part, media: media, mine: mine),
+            _ForwardLoader(part: part, media: media, mine: mine, play: play, speed: speed, onSpeed: onSpeed, playingCircle: playingCircle, onVoice: onVoice, onSeek: onSeek, onCircle: onCircle),
       ],
     );
   }
@@ -1661,11 +1785,13 @@ class _PartThumb extends StatelessWidget {
 }
 
 class _VoiceLoader extends StatelessWidget {
-  const _VoiceLoader({required this.part, required this.media, required this.mine, required this.play, this.onVoice, this.onSeek});
+  const _VoiceLoader({required this.part, required this.media, required this.mine, required this.play, required this.speed, this.onSpeed, this.onVoice, this.onSeek});
   final ChatPart part;
   final Future<File?> Function(ChatPart part) media;
   final bool mine;
   final PlayMark play;
+  final double speed;
+  final VoidCallback? onSpeed;
   final Future<void> Function(ChatPart part)? onVoice;
   final Future<void> Function(ChatPart part, double turn)? onSeek;
 
@@ -1685,6 +1811,8 @@ class _VoiceLoader extends StatelessWidget {
           id: part.id,
           name: part.kind == 'audio' ? part.name : '',
           straight: part.kind == 'audio',
+          speed: speed,
+          onSpeed: onSpeed,
           onPlay: () => onVoice?.call(part),
           onSeek: (turn) => onSeek?.call(part, turn),
         );
@@ -1694,107 +1822,356 @@ class _VoiceLoader extends StatelessWidget {
 }
 
 class _CircleLoader extends StatelessWidget {
-  const _CircleLoader({required this.part, required this.media, required this.mine, required this.active, this.onClaim});
+  const _CircleLoader({required this.part, required this.media, required this.mine, required this.active, required this.speed, this.onSpeed, this.onClaim});
   final ChatPart part;
   final Future<File?> Function(ChatPart part) media;
   final bool mine;
   final bool active;
+  final double speed;
+  final VoidCallback? onSpeed;
   final VoidCallback? onClaim;
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<File?>(
       future: media(part),
-      builder: (context, snapshot) => CirclePlayer(
-        file: snapshot.data,
-        secs: part.secs,
-        mine: mine,
-        active: active,
-        onClaim: onClaim ?? () {},
-      ),
-    );
-  }
-}
-
-class _ForwardLoader extends StatelessWidget {
-  const _ForwardLoader({required this.part, required this.media, required this.mine});
-  final ChatPart part;
-  final Future<File?> Function(ChatPart part) media;
-  final bool mine;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = mine ? ink : lime;
-    return FutureBuilder<File?>(
-      future: media(part),
       builder: (context, snapshot) {
         final file = snapshot.data;
-        if (file == null) return const SizedBox(height: 24, child: LuarMotion(size: 16));
-        return FutureBuilder<Uint8List>(
-          future: file.readAsBytes(),
-          builder: (context, text) {
-            final lines = _forwardLines(text.data);
-            return Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-              decoration: BoxDecoration(border: Border(left: BorderSide(color: color, width: 2))),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(uiCopy('Forwarded'), style: TextStyle(color: color, fontSize: 12)),
-                  for (final line in lines)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(line, style: TextStyle(color: color, fontSize: 14)),
-                    ),
-                ],
-              ),
-            );
-          },
+        if (file == null) {
+          return CirclePlayer(file: null, secs: part.secs, mine: mine, active: active, onClaim: onClaim ?? () {}, speed: speed, onSpeed: onSpeed);
+        }
+        return FutureBuilder<Uint8List?>(
+          future: _thumb(part, file),
+          builder: (context, thumb) => CirclePlayer(
+            file: file,
+            secs: part.secs,
+            mine: mine,
+            active: active,
+            thumb: thumb.data,
+            speed: speed,
+            onSpeed: onSpeed,
+            onClaim: onClaim ?? () {},
+          ),
         );
       },
     );
   }
 }
 
-List<String> _forwardLines(Uint8List? raw) {
-  if (raw == null || raw.length < 10) return const [];
-  if (raw[0] != 0x4c || raw[1] != 0x46 || raw[2] != 0x31) return const [];
+class _ForwardLoader extends StatefulWidget {
+  const _ForwardLoader({
+    required this.part,
+    required this.media,
+    required this.mine,
+    required this.play,
+    required this.speed,
+    this.onSpeed,
+    this.playingCircle,
+    this.onVoice,
+    this.onSeek,
+    this.onCircle,
+  });
+  final ChatPart part;
+  final Future<File?> Function(ChatPart part) media;
+  final bool mine;
+  final PlayMark play;
+  final double speed;
+  final VoidCallback? onSpeed;
+  final String? playingCircle;
+  final Future<void> Function(ChatPart part)? onVoice;
+  final Future<void> Function(ChatPart part, double turn)? onSeek;
+  final void Function(String id)? onCircle;
+
+  @override
+  State<_ForwardLoader> createState() => _ForwardLoaderState();
+}
+
+class _ForwardLoaderState extends State<_ForwardLoader> {
+  late final Future<_ForwardView> _view = _open();
+
+  Future<_ForwardView> _open() async {
+    final file = await widget.media(widget.part);
+    if (file == null) return const _ForwardView(text: '', parts: []);
+    final raw = await file.readAsBytes();
+    return _unpackForward(raw, widget.part.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.mine ? ink : lime;
+    return FutureBuilder<_ForwardView>(
+      future: _view,
+      builder: (context, snapshot) {
+        final view = snapshot.data;
+        if (view == null) return const SizedBox(height: 24, child: LuarMotion(size: 16));
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: color, width: 2))),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(uiCopy('Forwarded'), style: TextStyle(color: color, fontSize: 12)),
+              if (view.text.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(view.text, style: TextStyle(color: color, fontSize: 14))),
+              if (view.parts.isNotEmpty)
+                _BundleBody(
+                  parts: view.parts,
+                  media: (part) async => view.files[part.id],
+                  mine: widget.mine,
+                  playingVoice: widget.play.id,
+                  play: widget.play,
+                  playingCircle: widget.playingCircle,
+                  speed: widget.speed,
+                  onSpeed: widget.onSpeed,
+                  onVoice: widget.onVoice,
+                  onSeek: widget.onSeek,
+                  onCircle: widget.onCircle,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ForwardView {
+  const _ForwardView({required this.text, required this.parts, this.files = const {}});
+  final String text;
+  final List<ChatPart> parts;
+  final Map<String, File> files;
+}
+
+Future<_ForwardView> _unpackForward(Uint8List raw, String seed) async {
+  if (raw.length < 10 || raw[0] != 0x4c || raw[1] != 0x46 || raw[2] != 0x31) {
+    return const _ForwardView(text: '', parts: []);
+  }
   final data = ByteData.sublistView(raw);
   final textLen = data.getUint32(4, Endian.little);
-  if (raw.length < 10 + textLen) return const [];
+  if (raw.length < 10 + textLen) return const _ForwardView(text: '', parts: []);
   final lines = <String>[];
   final own = utf8.decode(raw.sublist(8, 8 + textLen), allowMalformed: true).trim();
   if (own.isNotEmpty) lines.add(own);
   final count = data.getUint16(8 + textLen, Endian.little);
   var at = 10 + textLen;
+  final parts = <ChatPart>[];
+  final files = <String, File>{};
+  final dir = await getTemporaryDirectory();
   for (var i = 0; i < count && at + 5 <= raw.length; i++) {
     final kind = raw[at];
     final len = data.getUint32(at + 1, Endian.little);
     at += 5;
     if (at + len > raw.length) break;
-    final body = raw.sublist(at, at + len);
+    final body = Uint8List.fromList(raw.sublist(at, at + len));
     at += len;
     if (kind == 1) {
       final line = utf8.decode(body, allowMalformed: true).trim();
       if (line.isNotEmpty) lines.add(line);
     } else if (kind == 6) {
-      lines.add(_bundleLine(body));
+      final nested = await _unpackBundle(body, '$seed-$i', dir.path);
+      if (nested.text.isNotEmpty) lines.add(nested.text);
+      parts.addAll(nested.parts);
+      files.addAll(nested.files);
     }
   }
-  return lines;
+  return _ForwardView(text: lines.join('\n'), parts: parts, files: files);
 }
 
-String _bundleLine(Uint8List body) {
-  if (body.length >= 4 && body[0] == 0x4c && body[1] == 0x42) {
-    final data = ByteData.sublistView(body);
-    final textLen = data.getUint32(4, Endian.little);
-    if (body.length >= 8 + textLen) {
-      final text = utf8.decode(body.sublist(8, 8 + textLen), allowMalformed: true).trim();
-      if (text.isNotEmpty) return text;
+Future<_ForwardView> _unpackBundle(Uint8List body, String seed, String dir) async {
+  if (body.length < 10 || body[0] != 0x4c || body[1] != 0x42) return const _ForwardView(text: '', parts: []);
+  final data = ByteData.sublistView(body);
+  final textLen = data.getUint32(4, Endian.little);
+  if (body.length < 10 + textLen) return const _ForwardView(text: '', parts: []);
+  final text = utf8.decode(body.sublist(8, 8 + textLen), allowMalformed: true).trim();
+  final count = data.getUint16(8 + textLen, Endian.little);
+  var at = 10 + textLen;
+  final parts = <ChatPart>[];
+  final files = <String, File>{};
+  const names = {1: 'photo', 2: 'video', 3: 'voice', 4: 'circle', 5: 'file', 6: 'audio', 7: 'forward'};
+  for (var i = 0; i < count && at + 9 <= body.length; i++) {
+    final kind = body[at];
+    at += 1;
+    final nameLen = data.getUint16(at, Endian.little);
+    at += 2;
+    if (at + nameLen + 6 > body.length) break;
+    final name = utf8.decode(body.sublist(at, at + nameLen), allowMalformed: true);
+    at += nameLen;
+    final secs = data.getUint16(at, Endian.little);
+    at += 2;
+    final len = data.getUint32(at, Endian.little);
+    at += 4;
+    if (at + len > body.length) break;
+    final bytes = body.sublist(at, at + len);
+    at += len;
+    final label = names[kind] ?? 'file';
+    final id = '$seed-$i';
+    if (label == 'forward') {
+      final nested = await _unpackForward(Uint8List.fromList(bytes), id);
+      if (nested.text.isNotEmpty) {
+        parts.add(ChatPart(id: '$id-text', kind: 'file', name: nested.text));
+      }
+      parts.addAll(nested.parts);
+      files.addAll(nested.files);
+      continue;
     }
-    return uiCopy('Forwarded attachments');
+    final ext = label == 'photo' ? 'jpg' : label == 'video' || label == 'circle' ? 'mp4' : 'bin';
+    final file = File('$dir/$id.$ext');
+    await file.writeAsBytes(bytes, flush: true);
+    files[id] = file;
+    parts.add(ChatPart(id: id, kind: label, name: name, secs: secs));
   }
-  return uiCopy('Forwarded attachments');
+  return _ForwardView(text: text, parts: parts, files: files);
+}
+
+class _SaveMasonry extends StatelessWidget {
+  const _SaveMasonry({
+    required this.parts,
+    required this.chosen,
+    required this.media,
+    required this.playing,
+    required this.onToggle,
+    required this.onPlay,
+  });
+  final List<ChatPart> parts;
+  final Set<String> chosen;
+  final Future<File?> Function(ChatPart part) media;
+  final String? playing;
+  final void Function(String id) onToggle;
+  final Future<void> Function(ChatPart part) onPlay;
+
+  double _height(ChatPart part) {
+    return switch (part.kind) {
+      'voice' || 'audio' => 78,
+      'file' => 92,
+      'circle' => 132,
+      _ => 148,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final left = <ChatPart>[];
+    final right = <ChatPart>[];
+    var leftH = 0.0;
+    var rightH = 0.0;
+    for (final part in parts) {
+      if (leftH <= rightH) {
+        left.add(part);
+        leftH += _height(part) + 8;
+      } else {
+        right.add(part);
+        rightH += _height(part) + 8;
+      }
+    }
+    Widget column(List<ChatPart> items) => Column(
+          children: [
+            for (final part in items)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _SaveTile(
+                  part: part,
+                  height: _height(part),
+                  on: chosen.contains(part.id),
+                  media: media,
+                  playing: playing == part.id,
+                  onToggle: () => onToggle(part.id),
+                  onPlay: () => onPlay(part),
+                ),
+              ),
+          ],
+        );
+    return SingleChildScrollView(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: column(left)),
+          const SizedBox(width: 8),
+          Expanded(child: column(right)),
+        ],
+      ),
+    );
+  }
+}
+
+class _SaveTile extends StatelessWidget {
+  const _SaveTile({
+    required this.part,
+    required this.height,
+    required this.on,
+    required this.media,
+    required this.playing,
+    required this.onToggle,
+    required this.onPlay,
+  });
+  final ChatPart part;
+  final double height;
+  final bool on;
+  final Future<File?> Function(ChatPart part) media;
+  final bool playing;
+  final VoidCallback onToggle;
+  final VoidCallback onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final audio = part.kind == 'voice' || part.kind == 'audio';
+    return Pressable(
+      onTap: onToggle,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        height: height,
+        decoration: BoxDecoration(
+          border: Border.all(color: lime, width: 2),
+          borderRadius: luarRadius,
+          color: on ? lime : ink,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: FutureBuilder<File?>(
+          future: media(part),
+          builder: (context, snapshot) {
+            final file = snapshot.data;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (file != null && part.kind == 'photo')
+                  Image.file(file, fit: BoxFit.cover)
+                else if (file != null && (part.kind == 'circle' || part.kind == 'video'))
+                  FutureBuilder<Uint8List?>(
+                    future: _thumb(part, file),
+                    builder: (context, thumb) => thumb.data == null
+                        ? const ColoredBox(color: ink)
+                        : part.kind == 'circle'
+                            ? Center(child: ClipOval(child: Image.memory(thumb.data!, width: height - 16, height: height - 16, fit: BoxFit.cover)))
+                            : Image.memory(thumb.data!, fit: BoxFit.cover),
+                  )
+                else
+                  Center(
+                    child: Text(
+                      part.name.isEmpty ? uiCopy(part.kind) : part.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: on ? ink : lime, fontSize: 12),
+                    ),
+                  ),
+                if (audio)
+                  Align(
+                    alignment: Alignment.center,
+                    child: IconButton(
+                      onPressed: onPlay,
+                      icon: Icon(playing ? Icons.pause : Icons.play_arrow, color: on ? ink : lime),
+                    ),
+                  ),
+                if (part.kind == 'circle' && part.secs > 0)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Text(clockLabel(part.secs), style: TextStyle(color: on ? ink : lime, fontSize: 11)),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
 }

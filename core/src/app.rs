@@ -413,12 +413,13 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             with_local_chat(inner, conv, |chat| {
                 let born = chat.born();
                 let now = proto::now_secs();
-                if from > now || to > now {
+                if from > now {
                     return Err("That time has not happened yet.".into());
                 }
                 if born > 0 && to < born {
                     return Err("That time is older than this chat.".into());
                 }
+                let to = to.min(now);
                 let mut value = chat.search_when(from, to, limit);
                 value["ok"] = json!(true);
                 Ok(value)
@@ -585,6 +586,7 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
         "meet_step" | "meet_pull" => meet_pull(inner),
         "meet_push" => meet_push(inner, request),
         "meet_rewind" => meet_rewind(inner, request),
+        "meet_cut" => meet_cut(inner, request),
         "meet_commit" => meet_commit(inner, request),
         "set_hold" => {
             let Ritual::Show(show) = &mut inner.ritual else {
@@ -991,6 +993,7 @@ fn meet_pull(inner: &mut Inner) -> Result<Value, String> {
         "got": meet.got(),
         "filled": filled,
         "total": total,
+        "generated": meet.generated(),
         "span": meet.span(),
         "done": done
     });
@@ -998,6 +1001,16 @@ fn meet_pull(inner: &mut Inner) -> Result<Value, String> {
         value["hash_b64"] = json!(net::base64_encode(&meet.hash()?));
     }
     Ok(value)
+}
+
+fn meet_cut(inner: &mut Inner, request: &Value) -> Result<Value, String> {
+    let Ritual::Near(meet) = &mut inner.ritual else {
+        return Err("There is no Bluetooth meeting.".into());
+    };
+    let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    meet.cut_to(size)?;
+    let (filled, total) = meet.meter();
+    Ok(json!({"ok": true, "filled": filled, "total": total, "generated": meet.generated(), "span": meet.span()}))
 }
 
 fn meet_push(inner: &mut Inner, request: &Value) -> Result<Value, String> {

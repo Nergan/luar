@@ -36,6 +36,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool installing = false;
   String error = '';
   bool online = false;
+  bool searching = false;
+  final _searchFocus = FocusNode();
   Timer? _link;
   Timer? _chats;
   Timer? _nickTimer;
@@ -69,6 +71,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _updateTimer?.cancel();
     _nick.dispose();
     _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -246,8 +249,52 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(
-        title: NickTitle(controller: _nick, online: online, onSubmitted: () => unawaited(_saveNick())),
+        titleSpacing: 8,
+        title: Row(
+          children: [
+            Flexible(child: NickTitle(controller: _nick, online: online, onSubmitted: () => unawaited(_saveNick()))),
+            if (searching) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _search,
+                  focusNode: _searchFocus,
+                  decoration: const InputDecoration(
+                    hintText: '',
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onChanged: _onSearch,
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 140),
+            child: searching && _search.text.trim().isNotEmpty
+                ? const SizedBox(width: 0, height: 0)
+                : IconButton(
+                    key: const ValueKey('search'),
+                    tooltip: uiCopy('Search'),
+                    onPressed: () {
+                      if (searching && _search.text.trim().isEmpty) {
+                        setState(() => searching = false);
+                        return;
+                      }
+                      setState(() => searching = true);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _searchFocus.requestFocus();
+                      });
+                    },
+                    icon: const Icon(Icons.search),
+                  ),
+          ),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HowPage())), icon: const Icon(Icons.menu_book_outlined)),
           IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(session: widget.session))), icon: const Icon(Icons.tune)),
         ],
@@ -273,14 +320,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: TextField(
-              controller: _search,
-              decoration: InputDecoration(hintText: uiCopy('Search chats or notes')),
-              onChanged: _onSearch,
-            ),
-          ),
           Expanded(
             child: RefreshIndicator(
               color: lime,
@@ -290,6 +329,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: uiCopy('Opening your chats'))))],
+                  )
+                : query.trim().isNotEmpty && _visibleChats.isEmpty && found.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 88),
+                    children: [Text(uiCopy('Nothing found.'))],
                   )
                 : chats.isEmpty
                 ? ListView(

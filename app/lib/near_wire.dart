@@ -141,6 +141,13 @@ class PadAck extends NearMsg {
 
 class BusyMsg extends NearMsg {}
 
+class EnoughMsg extends NearMsg {}
+
+class KeptMsg extends NearMsg {
+  KeptMsg(this.bytes);
+  final int bytes;
+}
+
 Uint8List helloFrame(String nick, int ceiling, List<int> conv, List<int> node) {
   final name = _name(nick);
   final out = BytesBuilder();
@@ -182,6 +189,10 @@ Uint8List busyFrame() => Uint8List.fromList([10]);
 Uint8List padFrame(int offset, List<int> bytes) => _typed(11, <int>[..._u32(offset), ...bytes]);
 
 Uint8List padAckFrame(int got) => _typed(12, _u32(got));
+
+Uint8List enoughFrame() => Uint8List.fromList([13]);
+
+Uint8List keptFrame(int bytes) => _typed(14, _u32(bytes));
 
 NearMsg? decodeNear(Uint8List bytes) {
   if (bytes.isEmpty) return null;
@@ -225,6 +236,11 @@ NearMsg? decodeNear(Uint8List bytes) {
     case 12:
       if (bytes.length < 5) return null;
       return PadAck(_u32at(bytes, 1));
+    case 13:
+      return EnoughMsg();
+    case 14:
+      if (bytes.length < 5) return null;
+      return KeptMsg(_u32at(bytes, 1));
     default:
       return null;
   }

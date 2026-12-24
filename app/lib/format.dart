@@ -94,8 +94,7 @@ String groupedCount(int count) {
 }
 
 String notesLabel(int count) {
-  final shown = groupedCount(count);
-  return count == 1 ? '$shown luarzinho' : '$shown luarzinho';
+  return '❍ ${groupedCount(count)}';
 }
 
 String stockLabel(Map<String, dynamic> balance) {
@@ -116,7 +115,7 @@ String uiCopy(String text) {
   return switch (last) {
     '?' => '¿ $body ?',
     '!' => '¡ $body !',
-    '.' => '. $body .',
+    '.' => '· $body ·',
     _ => lower,
   };
 }
@@ -126,7 +125,37 @@ int _sentenceMarks(String text) {
 }
 
 /// Cost aside on the stock bar. Short enough to stay on screen, with no edge dots.
-String costAside(int units) => 'costs ${groupedCount(units)}';
+String costAside(int units) => 'costs ❍ ${groupedCount(units)}';
+
+/// Day, time, status, and spent pad on one note line.
+String noteMeta(int secs, String status, int cost) {
+  final at = secs <= 0 ? '' : _stamp(secs);
+  final mark = statusWord(status);
+  final spent = cost > 0 ? notesLabel(cost) : '';
+  return [at, mark, spent].where((part) => part.isNotEmpty).join(' · ');
+}
+
+String statusWord(String status) {
+  return switch (status) {
+    'sending' || 'pending' || 'draft' => 'sending',
+    'error' => 'not delivered',
+    'mailbox' => 'at the mailbox',
+    'sent' => 'sent',
+    'held' => 'on this phone',
+    'read' => 'seen',
+    _ => '',
+  };
+}
+
+String _stamp(int secs) {
+  final at = DateTime.fromMillisecondsSinceEpoch(secs * 1000).toLocal();
+  final dd = at.day.toString().padLeft(2, '0');
+  final mm = at.month.toString().padLeft(2, '0');
+  final yy = (at.year % 100).toString().padLeft(2, '0');
+  final hh = at.hour.toString().padLeft(2, '0');
+  final mi = at.minute.toString().padLeft(2, '0');
+  return '$dd.$mm.$yy $hh:$mi';
+}
 
 class BundlePartLen {
   const BundlePartLen({required this.kind, required this.nameLen, required this.bytes});
@@ -195,7 +224,6 @@ WhenSpan? parseWhen(String raw) {
 }
 
 String? whenProblem(WhenSpan span, {required int born, required int now}) {
-  if (span.from > now || span.to > now && span.from > now) return 'That time has not happened yet.';
   if (span.from > now) return 'That time has not happened yet.';
   if (born > 0 && span.to < born) return 'That time is older than this chat.';
   return null;
@@ -210,6 +238,18 @@ bool looksLikeAudio(String name) {
       lower.endsWith('.opus') ||
       lower.endsWith('.wav') ||
       lower.endsWith('.flac');
+}
+
+const playSpeeds = [0.25, 0.5, 1.0, 1.25, 2.0];
+
+String speedLabel(double speed) {
+  final shown = speed == speed.roundToDouble() ? speed.toInt().toString() : speed.toString();
+  return 'x$shown';
+}
+
+double nextSpeed(double speed) {
+  final index = playSpeeds.indexWhere((item) => (item - speed).abs() < 0.01);
+  return playSpeeds[(index < 0 ? 0 : index + 1) % playSpeeds.length];
 }
 
 String clockLabel(int secs) {

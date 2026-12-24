@@ -72,6 +72,41 @@ impl NearMeet {
         self.sealed() && (self.role == 0 || self.prefix() == self.span())
     }
 
+    /// Pad bytes already drawn on the sending phone.
+    pub fn generated(&self) -> usize {
+        if self.role == 0 {
+            self.generated
+        } else {
+            self.pad.len()
+        }
+    }
+
+    /// Keep a shorter pad that both phones already agreed to stop at.
+    /// The kept length is a whole number of 256 KB pairs, and the random
+    /// prefix stays. Transfer starts again from the new header.
+    pub fn cut_to(&mut self, size: usize) -> Result<(), String> {
+        let size = crate::ceremony::normalize_size(size as u32)? as usize;
+        if size > self.pad.len() {
+            return Err("That size is past the agreed pad.".into());
+        }
+        if self.role == 0 && self.generated < size {
+            return Err("That much of the pad is not ready yet.".into());
+        }
+        if size < self.pad.len() {
+            self.pad[size..].zeroize();
+            self.pad.truncate(size);
+        }
+        self.generated = size;
+        self.header.zeroize();
+        self.header.clear();
+        self.cursor = 0;
+        self.got.clear();
+        if self.role == 0 {
+            self.produce()?;
+        }
+        Ok(())
+    }
+
     /// Pad bytes already generated, or already handed across, out of the pad length.
     pub fn meter(&self) -> (usize, usize) {
         if self.role == 0 && self.generated < self.pad.len() {
@@ -390,5 +425,31 @@ mod tests {
         right.push(offset, &bytes).unwrap();
         bytes[0] ^= 0xff;
         assert!(right.push(offset, &bytes).is_err());
+    }
+
+    #[test]
+    fn enough_keeps_the_generated_prefix() {
+        let sensor = [3u8; 32];
+        let mut left = NearMeet::open(512 * 1024, 0, &sensor, [0u8; 16], "Bea", "Ada", 0).unwrap();
+        let mut right = NearMeet::open(512 * 1024, 1, &sensor, [0u8; 16], "Ada", "Bea", 0).unwrap();
+        let (_offset, bytes, _) = left.pull().unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(left.generated(), 256 * 1024);
+        left.cut_to(256 * 1024).unwrap();
+        right.cut_to(256 * 1024).unwrap();
+        loop {
+            let (offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                assert!(done);
+                break;
+            }
+            right.push(offset, &bytes).unwrap();
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left.hash().unwrap(), right.hash().unwrap());
+        let Produced::New(a) = left.commit().unwrap() else { panic!("new"); };
+        assert_eq!(a.role_shower_pad.len(), 256 * 1024);
     }
 }
