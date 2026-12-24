@@ -62,18 +62,22 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
             chat.queued_forgets(),
         ))
     })?;
-    let (out_box, out_token, in_box, in_token, uploads, after, cursor, queued_acks, queued_forgets) = snap;
+    let (out_box, out_token, in_box, in_token, mut uploads, after, cursor, queued_acks, queued_forgets) = snap;
+    uploads = touch.with_chat(|chat| {
+        Ok(uploads.into_iter().filter(|(id, _)| chat.still_queued(id)).collect::<Vec<_>>())
+    })?;
     let page = match retry_busy(|| poll_once(agent, server, &out_box, &out_token, &in_box, &in_token, &uploads, after, &queued_acks, &queued_forgets, cursor)) {
         Ok(page) => page,
         Err(err) if err.contains("answered 404") => return sync_separate(touch, agent, server, deadline),
         Err(err) => return Err(err),
     };
     let mut sent = 0u64;
-    for (index, (id, _)) in uploads.iter().enumerate() {
+    for (index, (id, wire)) in uploads.iter().enumerate() {
         match page.puts.get(index).map(interpret_put).unwrap_or(Err("The mailbox did not accept the note.".into())) {
             Ok((seq, until)) => {
-                touch.with_chat(|chat| chat.mark_on_relay(id, seq, until))?;
-                sent += 1;
+                if finish_put(touch, agent, server, &out_box, &out_token, id, wire, seq, until)? {
+                    sent += 1;
+                }
             }
             Err(err) => {
                 touch.with_chat(|chat| chat.note_fail(id, &err))?;
@@ -289,6 +293,10 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
         ))
     })?;
     let (out_box, out_token, in_box, in_token, uploads, after, cursor) = snap;
+    let uploads = touch.with_chat(|chat| {
+        Ok(uploads.into_iter().filter(|(id, _)| chat.still_queued(id)).collect::<Vec<_>>())
+    })?;
+    let upload_wires = uploads.clone();
     let server_put = server.to_string();
     let server_get = server.to_string();
     let server_rest = server.to_string();
@@ -345,8 +353,10 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
     for (id, result) in uploaded {
         match result {
             Ok((seq, until)) => {
-                touch.with_chat(|chat| chat.mark_on_relay(&id, seq, until))?;
-                sent += 1;
+                let wire = upload_wires.iter().find(|(row, _)| row == &id).map(|(_, wire)| wire.as_slice()).unwrap_or(&[]);
+                if finish_put(touch, agent, server, &out_box, &out_token, &id, wire, seq, until)? {
+                    sent += 1;
+                }
             }
             Err(err) => {
                 touch.with_chat(|chat| chat.note_fail(&id, &err))?;
@@ -399,8 +409,9 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
                 }
                 match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
                     Ok((seq, until)) => {
-                        touch.with_chat(|chat| chat.mark_on_relay(&id, seq, until))?;
-                        sent += 1;
+                        if finish_put(touch, agent, server, &out_box, &out_token, &id, &wire, seq, until)? {
+                            sent += 1;
+                        }
                     }
                     Err(err) => {
                         touch.with_chat(|chat| chat.note_fail(&id, &err))?;
@@ -444,6 +455,30 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
 
 fn poll_result(chat: &Chat, sent: u64, got: u64, drop_it: bool) -> Value {
     json!({"ok": true, "sent": sent, "got": got, "drop": drop_it, "warning": chat.warning()})
+}
+
+/// After the mailbox accepts a copy, drop it again if this phone already cancelled the note.
+fn finish_put(
+    touch: &mut impl OpenChat,
+    agent: &ureq::Agent,
+    server: &str,
+    mailbox: &[u8; 16],
+    token: &[u8; 32],
+    id: &str,
+    wire: &[u8],
+    seq: u64,
+    until: u64,
+) -> Result<bool, String> {
+    let alive = touch.with_chat(|chat| Ok(chat.still_queued(id)))?;
+    if !alive {
+        if !wire.is_empty() {
+            let digest = hex::encode(blake3::hash(wire).as_bytes());
+            let _ = retry_busy(|| withdraw(agent, server, mailbox, token, &digest));
+        }
+        return Ok(false);
+    }
+    touch.with_chat(|chat| chat.mark_on_relay(id, seq, until))?;
+    Ok(true)
 }
 
 fn remember_upload_failure(chat: &mut Chat, message: &str) -> Result<(), String> {

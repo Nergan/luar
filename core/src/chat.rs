@@ -29,6 +29,8 @@ struct Hist {
     kind: u8,
     text: String,
     media: String,
+    #[serde(default)]
+    photos: Vec<String>,
     at: u64,
     cost: u32,
     sent_after: u64,
@@ -40,6 +42,8 @@ struct Outgoing {
     kind: u8,
     text: String,
     media: String,
+    #[serde(default)]
+    photos: Vec<String>,
     wire: Vec<u8>,
     on_server: bool,
     seq: u64,
@@ -208,9 +212,14 @@ fn stored_bs(bs: u32) -> u32 {
     if bs == 0 { BLOCK } else { bs }
 }
 
-fn owned_cap(state: &State) -> u64 {
-    let bs = u64::from(stored_bs(state.bs));
-    state.blocks.iter().filter(|block| block.owner == state.role).count() as u64 * bs
+fn unused_in(block: &BlockState, bs: u32) -> u64 {
+    let used: u64 = committed_intervals(block, bs).iter().map(|(start, end)| u64::from(end - start)).sum();
+    u64::from(bs).saturating_sub(used)
+}
+
+fn unused_pad(state: &State) -> u64 {
+    let bs = stored_bs(state.bs);
+    state.blocks.iter().map(|block| unused_in(block, bs)).sum()
 }
 
 /// A slow or busy mailbox is still trying. Only a real refusal is "not delivered".
@@ -333,7 +342,9 @@ impl Chat {
         let state: State = serde_json::from_slice(&plain).map_err(|err| err.to_string())?;
         let shown = state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
         let preview = match shown {
-            Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
+            Some(item) if item.kind == KIND_IMAGE || item.kind == KIND_BUNDLE => {
+                if item.text.is_empty() { "photo".to_string() } else { item.text.clone() }
+            }
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
             Some(item) => item.text.clone(),
             None => String::new(),
@@ -345,8 +356,8 @@ impl Chat {
             state.blocks.iter().enumerate().filter(|(i, block)| block.owner == state.role && Some(*i) != reserve).map(|(_, block)| (bs - block.send_at.min(bs)) as u64).sum::<u64>()
                 + reserve.map(|i| (bs - state.blocks[i].send_at.min(bs)) as u64).unwrap_or(0)
         };
-        let unit = u64::from(cost_of(40));
-        let notes = if unit == 0 { 0 } else { mine / unit };
+        let left = unused_pad(&state);
+        let cap = state.blocks.len() as u64 * u64::from(bs);
         Ok(json!({
             "conv": state.conv,
             "name": state.name,
@@ -355,10 +366,11 @@ impl Chat {
             "preview_cost": preview_cost(&state),
             "closing": state.closing,
             "peer_gone": state.peer_gone,
-            "left": mine,
-            "cap": owned_cap(&state),
-            "unit": unit,
-            "notes": notes,
+            "left": left,
+            "send_left": mine,
+            "cap": cap,
+            "unit": 1,
+            "notes": left,
             "unread": state.history.len().saturating_sub(state.read_upto),
             "warning": state.warning,
             "peer_online": state.peer_online,
@@ -569,10 +581,10 @@ impl Chat {
             "rename": rename,
             "left": mine,
             "media_left": media_left,
-            "error": if ok { "" } else if kind == KIND_IMAGE {
-                "Not enough Luarzinho for this photo. Send a smaller one, or meet again and add more."
+            "error": if ok { "" } else if kind == KIND_IMAGE || kind == KIND_BUNDLE {
+                "not enough luarzinho for these photos. send smaller ones, or meet again and add more."
             } else {
-                "Not enough Luarzinho for this note. Meet again and add more."
+                "not enough luarzinho for this note. meet again and add more."
             }
         })
     }
@@ -689,8 +701,11 @@ impl Chat {
         if kind_limit(kind) == 0 || body.len() > kind_limit(kind) {
             return Err("This note is too large for one send.".into());
         }
-        if kind != KIND_IMAGE && std::str::from_utf8(body).is_err() {
+        if kind != KIND_IMAGE && kind != KIND_BUNDLE && std::str::from_utf8(body).is_err() {
             return Err("Text notes have to be UTF-8.".into());
+        }
+        if kind == KIND_BUNDLE {
+            decode_bundle(body)?;
         }
         let plain_len = padded_plain_len(body.len());
         let need = 32 + plain_len as u32;
@@ -707,18 +722,28 @@ impl Chat {
         self.commit_and_zero(&ranges);
         let sent_after = self.state.sent_bytes;
         let id_hex = hex_id(&id);
-        let (text, media) = if kind == KIND_IMAGE {
+        let (text, media, photos) = if kind == KIND_IMAGE {
             let media = id_hex.clone();
             disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, body)?)?;
-            (String::new(), media)
+            (String::new(), media, Vec::new())
+        } else if kind == KIND_BUNDLE {
+            let (text, parts) = decode_bundle(body)?;
+            let mut photos = Vec::new();
+            for (index, photo) in parts.iter().enumerate() {
+                let media = format!("{id_hex}-{index}");
+                disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, photo)?)?;
+                photos.push(media);
+            }
+            (text, String::new(), photos)
         } else {
-            (String::from_utf8(body.to_vec()).unwrap_or_default(), String::new())
+            (String::from_utf8(body.to_vec()).unwrap_or_default(), String::new(), Vec::new())
         };
         self.state.outbox.push(Outgoing {
             id: id_hex.clone(),
             kind,
             text: text.clone(),
             media: media.clone(),
+            photos: photos.clone(),
             wire: wire.clone(),
             on_server: false,
             seq: 0,
@@ -735,6 +760,7 @@ impl Chat {
             kind,
             text,
             media,
+            photos,
             at: now_secs(),
             cost,
             sent_after,
@@ -825,14 +851,23 @@ impl Chat {
         self.state.got_peer += opened.ranges.iter().map(|range| range.len as u64).sum::<u64>();
         let id_hex = hex_id(&opened.id);
         let hidden = self.state.tomb.iter().any(|item| item == &id_hex) || self.state.history.iter().any(|item| item.id == id_hex);
-        let (text, media) = if hidden {
-            (String::new(), String::new())
+        let (text, media, photos) = if hidden {
+            (String::new(), String::new(), Vec::new())
         } else if opened.kind == KIND_IMAGE {
             disk::write_atomic(
                 &self.dir.join("media").join(format!("{id_hex}.bin")),
                 &disk::seal(&self.key, &opened.body)?,
             )?;
-            (String::new(), id_hex.clone())
+            (String::new(), id_hex.clone(), Vec::new())
+        } else if opened.kind == KIND_BUNDLE {
+            let (text, parts) = decode_bundle(&opened.body)?;
+            let mut photos = Vec::new();
+            for (index, photo) in parts.iter().enumerate() {
+                let media = format!("{id_hex}-{index}");
+                disk::write_atomic(&self.dir.join("media").join(format!("{media}.bin")), &disk::seal(&self.key, photo)?)?;
+                photos.push(media);
+            }
+            (text, String::new(), photos)
         } else {
             let text = String::from_utf8(opened.body.clone()).unwrap_or_default();
             if text.starts_with("gift:") {
@@ -848,7 +883,7 @@ impl Chat {
             if text == "need-gift" {
                 self.state.gift_nudge = true;
             }
-            (text, String::new())
+            (text, String::new(), Vec::new())
         };
         if !hidden {
             let drop_ids = text.strip_prefix("drop:").map(|list| {
@@ -863,6 +898,7 @@ impl Chat {
                 kind: opened.kind,
                 text,
                 media,
+                photos,
                 at: now_secs(),
                 cost: opened.ranges.iter().map(|range| range.len).sum(),
                 sent_after: 0,
@@ -968,6 +1004,13 @@ impl Chat {
             let body = if item.kind == KIND_IMAGE {
                 let packed = disk::read_file(&self.dir.join("media").join(format!("{}.bin", item.media)))?;
                 disk::open_sealed(&self.key, &packed)?
+            } else if item.kind == KIND_BUNDLE {
+                let mut photos = Vec::new();
+                for media in &item.photos {
+                    let packed = disk::read_file(&self.dir.join("media").join(format!("{media}.bin")))?;
+                    photos.push(disk::open_sealed(&self.key, &packed)?);
+                }
+                encode_bundle(&item.text, &photos)?
             } else {
                 item.text.into_bytes()
             };
@@ -1029,10 +1072,7 @@ impl Chat {
             if !self.state.tomb.iter().any(|item| item == id) {
                 self.state.tomb.push(id.clone());
             }
-            let path = self.dir.join("media").join(format!("{id}.bin"));
-            if path.is_file() {
-                let _ = std::fs::remove_file(&path);
-            }
+            self.forget_media(id);
         }
         if self.state.tomb.len() > 4000 {
             let extra = self.state.tomb.len() - 4000;
@@ -1055,6 +1095,23 @@ impl Chat {
         self.state.asked_gift = false;
         self.store_pad()?;
         self.save_state()
+    }
+
+    pub fn still_queued(&self, id: &str) -> bool {
+        self.state.outbox.iter().any(|item| item.id == id)
+    }
+
+    fn forget_media(&self, id: &str) {
+        let path = self.dir.join("media").join(format!("{id}.bin"));
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+        for index in 0..BUNDLE_MAX_PHOTOS {
+            let extra = self.dir.join("media").join(format!("{id}-{index}.bin"));
+            if extra.is_file() {
+                let _ = std::fs::remove_file(&extra);
+            }
+        }
     }
 
     /// Notes this poll may upload. First sends go out immediately. A copy whose
@@ -1130,19 +1187,16 @@ impl Chat {
 
     /// Drops the local note. The pad bytes stay spent.
     pub fn recall_commit(&mut self, id: &str) -> Result<(), String> {
-        let media = self.state.history.iter().find(|item| item.id == id).map(|item| item.media.clone()).unwrap_or_default();
         let before = self.state.history.len();
         self.state.history.retain(|item| item.id != id);
         self.state.outbox.retain(|item| item.id != id);
         if self.state.history.len() == before {
             return Err("That note is already gone.".into());
         }
-        if !media.is_empty() {
-            let path = self.dir.join("media").join(format!("{media}.bin"));
-            if path.is_file() {
-                std::fs::remove_file(&path).map_err(|err| err.to_string())?;
-            }
+        if !self.state.tomb.iter().any(|item| item == id) {
+            self.state.tomb.push(id.to_string());
         }
+        self.forget_media(id);
         if self.state.read_upto > self.state.history.len() {
             self.state.read_upto = self.state.history.len();
         }
@@ -1273,7 +1327,7 @@ impl Chat {
     }
 
     pub fn export_media(&self, id: &str, dest: &Path) -> Result<(), String> {
-        if !self.state.history.iter().any(|item| item.media == id) {
+        if !self.state.history.iter().any(|item| item.media == id || item.photos.iter().any(|photo| photo == id)) {
             return Err("That photo is not in this chat.".into());
         }
         let packed = disk::read_file(&self.dir.join("media").join(format!("{id}.bin")))?;
@@ -1284,9 +1338,8 @@ impl Chat {
     pub fn balance_json(&self) -> serde_json::Value {
         let mine = self.remaining_of(self.state.role, false);
         let media = self.remaining_of(self.state.role, true);
-        let unit = u64::from(cost_of(40));
-        let notes = if unit == 0 { 0 } else { mine / unit };
-        let cap = owned_cap(&self.state);
+        let left = unused_pad(&self.state);
+        let cap = self.state.blocks.len() as u64 * u64::from(self.bs());
         let recent: u64 = self.state.spent_days.iter().map(|(_, n)| *n as u64).sum();
         let days = self.state.spent_days.len().max(1) as u64;
         let pace = if self.state.spent_days.len() >= 2 && recent > 0 {
@@ -1295,11 +1348,12 @@ impl Chat {
             None
         };
         json!({
-            "left": mine,
+            "left": left,
+            "send_left": mine,
             "media_left": media,
             "cap": cap,
-            "unit": unit,
-            "notes": notes,
+            "unit": 1,
+            "notes": left,
             "weeks": pace,
             "warning": self.state.warning,
             "garbage": self.state.garbage,
@@ -1317,7 +1371,9 @@ impl Chat {
     pub fn summary_json(&self) -> serde_json::Value {
         let shown = self.state.history.iter().rev().find(|item| item.kind != KIND_SERVICE);
         let preview = match shown {
-            Some(item) if item.kind == KIND_IMAGE => "Photo".to_string(),
+            Some(item) if item.kind == KIND_IMAGE || item.kind == KIND_BUNDLE => {
+                if item.text.is_empty() { "photo".to_string() } else { item.text.clone() }
+            }
             Some(item) if item.kind == KIND_STICKER => format!("Sticker {}", item.text),
             Some(item) => item.text.clone(),
             None => String::new(),
@@ -1346,6 +1402,7 @@ impl Chat {
             "kind": kind_name(item.kind),
             "text": item.text,
             "media": item.media,
+            "photos": item.photos,
             "at": item.at,
             "cost": item.cost,
             "status": status,
@@ -1384,6 +1441,7 @@ fn kind_name(kind: u8) -> &'static str {
         KIND_STICKER => "sticker",
         KIND_IMAGE => "image",
         KIND_SERVICE => "service",
+        KIND_BUNDLE => "bundle",
         _ => "unknown",
     }
 }
@@ -1631,7 +1689,7 @@ mod tests {
         assert!(b.saw_to_publish().is_none());
         let stock = a.balance_json();
         assert!(stock["cap"].as_u64().unwrap() >= stock["left"].as_u64().unwrap());
-        assert!(stock["unit"].as_u64().unwrap() >= 32);
+        assert_eq!(stock["unit"].as_u64(), Some(1));
         assert_eq!(a.summary_json()["preview_status"].as_str(), Some("sending"));
         b.mark_read().unwrap();
         let cursor = b.saw_to_publish().unwrap();
@@ -1735,12 +1793,41 @@ mod tests {
         let sent = a.send(KIND_TEXT, b"hello").unwrap();
         assert_eq!(sender_before - a.balance_json()["left"].as_u64().unwrap(), u64::from(sent.cost));
         assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
-        assert_eq!(b.balance_json()["left"].as_u64().unwrap(), reader_before);
+        assert_eq!(reader_before - b.balance_json()["left"].as_u64().unwrap(), u64::from(sent.cost));
+        assert_eq!(a.balance_json()["left"].as_u64(), b.balance_json()["left"].as_u64());
         let width = b.bs() as usize;
         for range in &sent.ranges {
             let offset = range.block as usize * width + range.start as usize;
             assert!(b.pad[offset..offset + range.len as usize].iter().all(|byte| *byte == 0));
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bundle_arrives_as_one_note_with_photos_in_order() {
+        let root = scratch();
+        let (mut a, mut b) = pair_chats(&root, 256 * 1024);
+        let body = encode_bundle("hello", &[vec![1, 2, 3], vec![9, 8, 7]]).unwrap();
+        let sent = a.send(KIND_BUNDLE, &body).unwrap();
+        assert_eq!(b.accept(&sent.wire).unwrap(), "ok");
+        let row = &b.messages_json(5)["messages"][0];
+        assert_eq!(row["kind"].as_str(), Some("bundle"));
+        assert_eq!(row["text"].as_str(), Some("hello"));
+        assert_eq!(row["photos"].as_array().unwrap().len(), 2);
+        assert_eq!(a.balance_json()["left"].as_u64(), b.balance_json()["left"].as_u64());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_recalled_note_is_no_longer_queued() {
+        let root = scratch();
+        let (mut a, _) = pair_chats(&root, 256 * 1024);
+        a.send(KIND_TEXT, b"later").unwrap();
+        let id = a.state.outbox[0].id.clone();
+        assert!(a.still_queued(&id));
+        a.recall_commit(&id).unwrap();
+        assert!(!a.still_queued(&id));
+        assert!(a.due_uploads(1, false).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

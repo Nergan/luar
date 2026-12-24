@@ -170,7 +170,7 @@ impl NearMeet {
         if self.conv == [0u8; 16] { SECRETS_LEN } else { 64 }
     }
 
-    fn span(&self) -> usize {
+    pub fn span(&self) -> usize {
         self.header_len() + self.pad.len()
     }
 

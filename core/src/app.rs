@@ -344,6 +344,16 @@ fn dispatch(inner: &mut Inner, request: &Value) -> Result<Value, String> {
             let kind = kind_of(need_str(request, "kind")?)?;
             let body = if kind == KIND_IMAGE {
                 net::base64_decode(need_str(request, "body_b64")?)?
+            } else if kind == KIND_BUNDLE {
+                let text = request.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let photos = request
+                    .get("photos_b64")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| "Missing photos.".to_string())?
+                    .iter()
+                    .map(|item| net::base64_decode(item.as_str().unwrap_or("")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                encode_bundle(text, &photos)?
             } else {
                 need_str(request, "text")?.as_bytes().to_vec()
             };
@@ -526,16 +536,15 @@ fn presets() -> Vec<Value> {
     [256 * 1024u32, 1024 * 1024, 5 * 1024 * 1024, 25 * 1024 * 1024]
         .into_iter()
         .map(|size| {
-            let notes = size as u64 / cost_of(40) as u64;
             json!({
                 "bytes": size,
                 "seconds": estimate_secs(size as u64),
-                "notes": notes,
+                "notes": size,
                 "label": match size {
-                    262144 => "Quick",
-                    1048576 => "1 MB",
-                    5242880 => "5 MB",
-                    _ => "25 MB",
+                    262144 => "quick",
+                    1048576 => "1 mb",
+                    5242880 => "5 mb",
+                    _ => "25 mb",
                 }
             })
         })
@@ -813,6 +822,7 @@ fn meet_pull(inner: &mut Inner) -> Result<Value, String> {
         "got": meet.got(),
         "filled": filled,
         "total": total,
+        "span": meet.span(),
         "done": done
     });
     if done {
@@ -829,7 +839,7 @@ fn meet_push(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let bytes = net::base64_decode(need_str(request, "data_b64")?)?;
     let done = meet.push(offset, &bytes)?;
     let (filled, total) = meet.meter();
-    let mut value = json!({"ok": true, "got": meet.got(), "filled": filled, "total": total, "done": done});
+    let mut value = json!({"ok": true, "got": meet.got(), "filled": filled, "total": total, "span": meet.span(), "done": done});
     if done {
         value["hash_b64"] = json!(net::base64_encode(&meet.hash()?));
     }
@@ -904,6 +914,7 @@ fn kind_of(name: &str) -> Result<u8, String> {
         "reaction" => Ok(KIND_REACTION),
         "sticker" => Ok(KIND_STICKER),
         "image" => Ok(KIND_IMAGE),
+        "bundle" => Ok(KIND_BUNDLE),
         "service" => Ok(KIND_SERVICE),
         _ => Err("Unknown note type.".into()),
     }

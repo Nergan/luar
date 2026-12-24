@@ -38,7 +38,8 @@ class _ChatPageState extends State<ChatPage> {
   bool picking = false;
   bool compressing = false;
   bool gifting = false;
-  Uint8List? attachment;
+  final attachments = <_Shot>[];
+  int _shotSeq = 0;
   final leaving = <String>{};
   bool _dropOnLeave = false;
   final selected = <String>{};
@@ -69,47 +70,28 @@ class _ChatPageState extends State<ChatPage> {
   void _onCompose() {
     final generation = ++_previewGen;
     final body = _text.text;
-    final image = attachment;
-    if (body.isEmpty && image == null) {
+    if (body.isEmpty && attachments.isEmpty) {
       setState(() => cost = null);
       return;
     }
-    unawaited(_quote(generation, body, image));
+    unawaited(_quote(generation, body, List<_Shot>.of(attachments)));
   }
 
-  Future<void> _quote(int generation, String body, Uint8List? image) async {
-    var total = 0;
-    var willRename = false;
-    if (image != null) {
-      final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'image', 'len': image.length});
-      if (!mounted || generation != _previewGen) return;
-      if (reply['ok'] != true) {
-        setState(() {
-          error = '${reply['error'] ?? ''}';
-          cost = null;
-        });
-        return;
-      }
-      total += (reply['cost'] as num?)?.toInt() ?? 0;
-      willRename = reply['rename'] == true;
-    }
-    if (body.isNotEmpty) {
-      final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': 'text', 'len': utf8.encode(body).length});
-      if (!mounted || generation != _previewGen) return;
-      if (reply['ok'] != true) {
-        setState(() {
-          error = '${reply['error'] ?? ''}';
-          cost = null;
-        });
-        return;
-      }
-      total += (reply['cost'] as num?)?.toInt() ?? 0;
-      willRename = willRename || reply['rename'] == true;
-    }
+  Future<void> _quote(int generation, String body, List<_Shot> shots) async {
+    final kind = shots.isEmpty ? 'text' : 'bundle';
+    final len = shots.isEmpty ? utf8.encode(body).length : bundleLen(utf8.encode(body).length, shots.map((shot) => shot.bytes.length).toList());
+    final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': kind, 'len': len});
     if (!mounted || generation != _previewGen) return;
+    if (reply['ok'] != true) {
+      setState(() {
+        error = uiCopy('${reply['error'] ?? ''}');
+        cost = null;
+      });
+      return;
+    }
     setState(() {
-      cost = total;
-      rename = willRename;
+      cost = (reply['cost'] as num?)?.toInt() ?? 0;
+      rename = reply['rename'] == true;
       error = '';
     });
   }
@@ -126,8 +108,8 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _showLocal({bool quiet = false}) async {
     final reply = await widget.session.command({'op': 'messages', 'conv': widget.conv});
     if (!mounted || reply['ok'] != true) {
-      if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.') {
-        setState(() => error = '${reply['error']}');
+      if (!quiet && mounted && reply['error'] != null && '${reply['error']}' != 'Luar is still opening.' && '${reply['error']}' != 'luar is still opening.') {
+        setState(() => error = uiCopy('${reply['error']}'));
       }
       return;
     }
@@ -149,11 +131,11 @@ class _ChatPageState extends State<ChatPage> {
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Cancel this note?'),
-        content: const Text('The notes it spends stay spent, because those bytes are already used. The other phone will not receive it.'),
+        title: Text(uiCopy('Cancel this note?')),
+        content: Text(uiCopy('The luarzinho it spends stay spent, because those bytes are already used. The other phone will not receive it.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep sending')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Cancel send')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(uiCopy('Keep sending'))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Cancel send'))),
         ],
       ),
     );
@@ -161,7 +143,7 @@ class _ChatPageState extends State<ChatPage> {
     final reply = await widget.session.command({'op': 'recall', 'conv': widget.conv, 'id': id});
     if (!mounted) return;
     if (reply['ok'] != true) {
-      setState(() => error = '${reply['error'] ?? 'That note could not be cancelled.'}');
+      setState(() => error = uiCopy('${reply['error'] ?? 'That note could not be cancelled.'}'));
       return;
     }
     await _refresh();
@@ -175,11 +157,11 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _sendText() async {
     final body = _text.text;
-    final image = attachment;
-    if (sending || compressing || (body.trim().isEmpty && image == null)) return;
-    if (image != null) {
+    final shots = List<_Shot>.of(attachments);
+    if (sending || compressing || (body.trim().isEmpty && shots.isEmpty)) return;
+    if (shots.isNotEmpty) {
       if (cost == null) {
-        await _quote(_previewGen, body, image);
+        await _quote(_previewGen, body, shots);
         if (!mounted || cost == null) return;
       }
       final weight = notesLabel(noteUnits(cost ?? 0, unitOf(balance)));
@@ -187,15 +169,17 @@ class _ChatPageState extends State<ChatPage> {
       final go = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(withText ? 'Send this photo and note?' : 'Send this photo?'),
+          title: Text(uiCopy(withText ? 'Send these photos and this note?' : 'Send these photos?')),
           content: Text(
-            rename
-                ? '${withText ? 'The photo and the note' : 'It'} will spend $weight, including your new name. The last block stays reserved for text.'
-                : '${withText ? 'The photo and the note' : 'It'} will spend $weight. The last block stays reserved for text.',
+            uiCopy(
+              rename
+                  ? '${withText ? 'The photos and the note' : 'They'} will spend $weight, including your new name. The last block stays reserved for text.'
+                  : '${withText ? 'The photos and the note' : 'They'} will spend $weight. The last block stays reserved for text.',
+            ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text(uiCopy('Cancel'))),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Send'))),
           ],
         ),
       );
@@ -203,24 +187,22 @@ class _ChatPageState extends State<ChatPage> {
     }
     setState(() => sending = true);
     try {
-      if (image != null) {
-        final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'image', 'body_b64': base64Encode(image)});
-        if (!mounted) return;
-        if (reply['ok'] != true) {
-          setState(() => error = '${reply['error']}');
-          return;
-        }
-        setState(() => attachment = null);
+      final reply = shots.isEmpty
+          ? await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body})
+          : await widget.session.command({
+              'op': 'send',
+              'conv': widget.conv,
+              'kind': 'bundle',
+              'text': body,
+              'photos_b64': shots.map((shot) => base64Encode(shot.bytes)).toList(),
+            });
+      if (!mounted) return;
+      if (reply['ok'] != true) {
+        setState(() => error = uiCopy('${reply['error']}'));
+        return;
       }
-      if (body.trim().isNotEmpty) {
-        final reply = await widget.session.command({'op': 'send', 'conv': widget.conv, 'kind': 'text', 'text': body});
-        if (!mounted) return;
-        if (reply['ok'] != true) {
-          setState(() => error = '${reply['error']}');
-          return;
-        }
-        _text.clear();
-      }
+      setState(() => attachments.clear());
+      _text.clear();
       await _showLocal();
       unawaited(_refresh(quiet: true, again: true));
     } finally {
@@ -230,75 +212,97 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _attach() async {
     if (sending || compressing) return;
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked == null || !mounted) return;
-    final original = await picked.readAsBytes();
-    if (!mounted) return;
+    if (attachments.length >= 10) {
+      setState(() => error = uiCopy('Keep a message to ten photos.'));
+      return;
+    }
+    final picked = await ImagePicker().pickMultiImage();
+    if (picked.isEmpty || !mounted) return;
+    final room = 10 - attachments.length;
+    final chosen = picked.take(room).toList();
+    final originals = <Uint8List>[];
+    for (final file in chosen) {
+      originals.add(await file.readAsBytes());
+      if (!mounted) return;
+    }
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Send this photo'),
-        content: const Text('A smaller photo spends less Luarzinho. The original is sent as it is when it fits in 1.5 MB.'),
+        title: Text(uiCopy(originals.length == 1 ? 'Send this photo?' : 'Send these photos?')),
+        content: Text(uiCopy('A smaller photo spends less luarzinho. The original is sent as it is when it fits in 1.5 mb.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, 'original'), child: const Text('Keep original')),
-          TextButton(onPressed: () => Navigator.pop(context, 'compress'), child: const Text('Compress')),
+          TextButton(onPressed: () => Navigator.pop(context, 'original'), child: Text(uiCopy('Keep original'))),
+          TextButton(onPressed: () => Navigator.pop(context, 'compress'), child: Text(uiCopy('Compress'))),
         ],
       ),
     );
     if (choice == null || !mounted) return;
     if (choice == 'original') {
-      if (original.length > 1500000) {
-        final go = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('This photo is too large'),
-            content: const Text('Luar can send a photo up to 1.5 MB. Compress it, or pick a smaller one.'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Compress')),
-            ],
-          ),
-        );
-        if (go != true || !mounted) {
-          setState(() => error = 'That photo is larger than 1.5 MB, so it was not attached.');
-          return;
+      final ready = <Uint8List>[];
+      for (final original in originals) {
+        if (original.length > 1500000) {
+          final go = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(uiCopy('This photo is too large?')),
+              content: Text(uiCopy('luar can send a photo up to 1.5 mb. Compress it, or pick a smaller one.')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: Text(uiCopy('Cancel'))),
+                TextButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Compress'))),
+              ],
+            ),
+          );
+          if (go != true || !mounted) {
+            setState(() => error = uiCopy('That photo is larger than 1.5 mb, so it was not attached.'));
+            continue;
+          }
+          final compressed = await _compress(original);
+          if (compressed != null) ready.add(compressed);
+        } else {
+          ready.add(original);
         }
-        await _useCompressed(original);
-        return;
       }
-      setState(() {
-        attachment = original;
-        error = '';
-      });
-      _onCompose();
+      _addShots(ready);
       return;
     }
-    await _useCompressed(original);
-  }
-
-  Future<void> _useCompressed(Uint8List original) async {
     setState(() => compressing = true);
     try {
-      var bytes = original;
-      for (final quality in [70, 50, 35, 20]) {
-        if (bytes.length <= 90000) break;
-        final compressed = await FlutterImageCompress.compressWithList(bytes, quality: quality, minWidth: 1280, minHeight: 1280);
-        if (compressed.isEmpty) break;
-        bytes = Uint8List.fromList(compressed);
+      final ready = <Uint8List>[];
+      for (final original in originals) {
+        final compressed = await _compress(original);
+        if (compressed != null) ready.add(compressed);
       }
-      if (!mounted) return;
-      if (bytes.length > 1500000) {
-        setState(() => error = 'That photo is still larger than 1.5 MB after compression.');
-        return;
-      }
-      setState(() {
-        attachment = bytes;
-        error = '';
-      });
-      _onCompose();
+      _addShots(ready);
     } finally {
       if (mounted) setState(() => compressing = false);
     }
+  }
+
+  Future<Uint8List?> _compress(Uint8List original) async {
+    var bytes = original;
+    for (final quality in [70, 50, 35, 20]) {
+      if (bytes.length <= 90000) break;
+      final compressed = await FlutterImageCompress.compressWithList(bytes, quality: quality, minWidth: 1280, minHeight: 1280);
+      if (compressed.isEmpty) break;
+      bytes = Uint8List.fromList(compressed);
+    }
+    if (bytes.length > 1500000) {
+      if (mounted) setState(() => error = uiCopy('That photo is still larger than 1.5 mb after compression.'));
+      return null;
+    }
+    return bytes;
+  }
+
+  void _addShots(List<Uint8List> shots) {
+    if (!mounted || shots.isEmpty) return;
+    setState(() {
+      for (final bytes in shots) {
+        if (attachments.length >= 10) break;
+        attachments.add(_Shot(_shotSeq++, bytes));
+      }
+      error = '';
+    });
+    _onCompose();
   }
 
   Future<void> _gift() async {
@@ -306,9 +310,9 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => gifting = true);
     final reply = await widget.session.command({'op': 'gift', 'conv': widget.conv});
     if (!mounted) return;
-    setState(() {
+      setState(() {
       gifting = false;
-      error = reply['ok'] == true ? 'One spare block was handed over.' : '${reply['error']}';
+      error = reply['ok'] == true ? uiCopy('One spare block was handed over.') : uiCopy('${reply['error']}');
     });
     await _refresh();
   }
@@ -319,11 +323,11 @@ class _ChatPageState extends State<ChatPage> {
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(ids.length == 1 ? 'Delete this note?' : 'Delete ${ids.length} notes?'),
-        content: const Text('They disappear on this phone and on the other phone.'),
+        title: Text(uiCopy(ids.length == 1 ? 'Delete this note?' : 'Delete these notes?')),
+        content: Text(uiCopy('They disappear on this phone and on the other phone.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(uiCopy('Keep'))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(uiCopy('Delete'))),
         ],
       ),
     );
@@ -340,7 +344,7 @@ class _ChatPageState extends State<ChatPage> {
     if (reply['ok'] != true) {
       setState(() {
         leaving.removeAll(ids);
-        error = '${reply['error'] ?? 'Those notes could not be deleted.'}';
+        error = uiCopy('${reply['error'] ?? 'Those notes could not be deleted.'}');
       });
       return;
     }
@@ -370,7 +374,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     final nudge = balance['gift_nudge'] == true;
-    final who = title.isEmpty ? 'In person' : title;
+    final who = title.isEmpty ? uiCopy('In person') : title;
     final gone = balance['peer_gone'] == true;
     final emptyPad = loaded && ((balance['left'] as num?)?.toInt() ?? 0) == 0 && messages.every((item) => item['kind'] == 'service');
     final quiet = loaded && !gone && !emptyPad && messages.every(_hiddenService);
@@ -378,7 +382,7 @@ class _ChatPageState extends State<ChatPage> {
     return Scaffold(
       appBar: AppBar(
         title: picking
-            ? Text('${selected.length} selected')
+            ? Text(uiCopy('${selected.length} selected'))
             : Row(
                 children: [
                   Flexible(child: Text(who, maxLines: 1, overflow: TextOverflow.ellipsis)),
@@ -388,8 +392,8 @@ class _ChatPageState extends State<ChatPage> {
               ),
         actions: picking
             ? [
-                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: 'Cancel', icon: const Icon(Icons.close)),
-                IconButton(onPressed: _dropSelected, tooltip: 'Delete notes', icon: const Icon(Icons.delete_outline)),
+                IconButton(onPressed: () => setState(() { selected.clear(); picking = false; }), tooltip: uiCopy('Cancel'), icon: const Icon(Icons.close)),
+                IconButton(onPressed: _dropSelected, tooltip: uiCopy('Delete notes'), icon: const Icon(Icons.delete_outline)),
               ]
             : null,
         bottom: loaded
@@ -402,16 +406,16 @@ class _ChatPageState extends State<ChatPage> {
       body: Column(
         children: [
           if (loaded && emptyPad)
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('This chat has no Luarzinho yet. Meet again and add some.'),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(uiCopy('This chat has no luarzinho yet. Meet again and add some.')),
             ),
           if ('${balance['warning'] ?? ''}'.isNotEmpty)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: lime, width: 2))),
-              child: Text('${balance['warning']}'),
+              child: Text(uiCopy('${balance['warning']}')),
             ),
           if (nudge)
             Container(
@@ -421,39 +425,61 @@ class _ChatPageState extends State<ChatPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Your side has much more Luarzinho. A spare block can be handed over.'),
+                  Text(uiCopy('Your side has much more luarzinho. A spare block can be handed over.')),
                   const SizedBox(height: 8),
                   OutlinedButton(
                     onPressed: gifting ? null : _gift,
                     child: gifting
-                        ? const Row(
+                        ? Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              LuarMotion(size: 16),
-                              SizedBox(width: 8),
-                              Text('Handing over one block'),
+                              const LuarMotion(size: 16),
+                              const SizedBox(width: 8),
+                              Text(uiCopy('Handing over one block')),
                             ],
                           )
-                        : const Text('Hand over one block'),
+                        : Text(uiCopy('Hand over one block')),
                   ),
                 ],
               ),
             ),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(error)),
           Expanded(
-            child: !loaded
-                ? const Center(child: LuarMotion(size: 88, label: 'Opening this chat'))
+            child: RefreshIndicator(
+              color: lime,
+              backgroundColor: ink,
+              onRefresh: () => _refresh(),
+              notificationPredicate: (notification) {
+                if (notification.depth != 0) return false;
+                final metrics = notification.metrics;
+                if (metrics.axis != Axis.vertical) return false;
+                return metrics.extentAfter <= 0.0 || metrics.maxScrollExtent <= 0.0;
+              },
+              child: !loaded
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: uiCopy('Opening this chat'))))],
+                  )
                 : gone
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text('The other phone deleted this chat. Close it, and it will leave this phone too.', textAlign: TextAlign.center),
-                    ),
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(uiCopy('The other phone deleted this chat. Close it, and it will leave this phone too.'), textAlign: TextAlign.center),
+                      ),
+                    ],
                   )
                 : quiet
-                    ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No notes in this chat yet.', textAlign: TextAlign.center)))
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          Padding(padding: const EdgeInsets.all(24), child: Text(uiCopy('No notes in this chat yet.'), textAlign: TextAlign.center)),
+                        ],
+                      )
                     : ListView.builder(
                         reverse: true,
+                        physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         itemCount: messages.length,
                         itemBuilder: (context, index) {
@@ -473,6 +499,7 @@ class _ChatPageState extends State<ChatPage> {
                           );
                         },
                       ),
+            ),
           ),
           if (gone)
             const SizedBox.shrink()
@@ -483,25 +510,54 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (attachment != null) ...[
+                if (attachments.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: luarRadius,
-                        child: Image.memory(attachment!, width: 72, height: 72, fit: BoxFit.cover),
-                      ),
-                      IconButton(
-                        onPressed: sending
-                            ? null
-                            : () {
-                                setState(() => attachment = null);
-                                _onCompose();
-                              },
-                        tooltip: 'Remove photo',
-                        icon: const Icon(Icons.close, color: lime),
-                      ),
-                    ],
+                  SizedBox(
+                    height: 88,
+                    child: ReorderableListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      buildDefaultDragHandles: false,
+                      itemCount: attachments.length,
+                      onReorderItem: (from, to) {
+                        setState(() {
+                          final shot = attachments.removeAt(from);
+                          attachments.insert(to, shot);
+                        });
+                      },
+                      itemBuilder: (context, index) {
+                        final shot = attachments[index];
+                        return ReorderableDragStartListener(
+                          key: ValueKey(shot.id),
+                          index: index,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Stack(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: luarRadius,
+                                  child: Image.memory(shot.bytes, width: 72, height: 72, fit: BoxFit.cover),
+                                ),
+                                Positioned(
+                                  right: 0,
+                                  top: 0,
+                                  child: IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: sending
+                                        ? null
+                                        : () {
+                                            setState(() => attachments.removeAt(index));
+                                            _onCompose();
+                                          },
+                                    tooltip: uiCopy('Remove photo'),
+                                    icon: const Icon(Icons.close, color: lime, size: 18),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ],
                 const SizedBox(height: 8),
@@ -509,12 +565,12 @@ class _ChatPageState extends State<ChatPage> {
                   children: [
                     IconButton(
                       onPressed: sending || compressing ? null : _attach,
-                      tooltip: 'Attach a photo',
+                      tooltip: uiCopy('Attach a photo'),
                       icon: compressing
                           ? const LuarMotion(size: 18)
                           : const Icon(Icons.image_outlined, color: lime),
                     ),
-                    Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'Note'))),
+                    Expanded(child: TextField(controller: _text, minLines: 1, maxLines: 4, decoration: InputDecoration(hintText: uiCopy('Note')))),
                     const SizedBox(width: 8),
                     IconButton(
                       onPressed: sending || compressing ? null : _sendText,
@@ -534,16 +590,22 @@ class _ChatPageState extends State<ChatPage> {
 
   String _costLine(int unit) {
     final weight = notesLabel(noteUnits(cost!, unit));
-    final photo = attachment != null;
+    final photo = attachments.isNotEmpty;
     final words = _text.text.trim().isNotEmpty;
     if (photo && words) {
-      return rename ? 'The photo and the note spend $weight, including your new name.' : 'The photo and the note spend $weight.';
+      return uiCopy(rename ? 'The photos and the note spend $weight, including your new name.' : 'The photos and the note spend $weight.');
     }
     if (photo) {
-      return rename ? 'This photo spends $weight, including your new name.' : 'This photo spends $weight.';
+      return uiCopy(rename ? 'These photos spend $weight, including your new name.' : 'These photos spend $weight.');
     }
-    return rename ? 'This note spends $weight and tells them your new name.' : 'This note spends $weight.';
+    return uiCopy(rename ? 'This note spends $weight and tells them your new name.' : 'This note spends $weight.');
   }
+}
+
+class _Shot {
+  const _Shot(this.id, this.bytes);
+  final int id;
+  final Uint8List bytes;
 }
 
 Widget _statusMark(String status, Color color) {
@@ -554,15 +616,15 @@ Widget _statusMark(String status, Color color) {
     case 'draft':
       return LuarMotion(size: 12, color: color);
     case 'error':
-      return Text('not delivered', style: style);
+      return Text(uiCopy('not delivered'), style: style);
     case 'mailbox':
-      return Text('at the mailbox', style: style);
+      return Text(uiCopy('at the mailbox'), style: style);
     case 'sent':
-      return Text('sent', style: style);
+      return Text(uiCopy('sent'), style: style);
     case 'held':
-      return Text('on this phone', style: style);
+      return Text(uiCopy('on this phone'), style: style);
     case 'read':
-      return Text('seen', style: style);
+      return Text(uiCopy('seen'), style: style);
     default:
       return const SizedBox.shrink();
   }
@@ -587,7 +649,7 @@ class _Bubble extends StatelessWidget {
     final status = '${message['status']}';
     if (kind == 'service') {
       if (text == 'need-gift' || text.startsWith('nick:') || text.startsWith('drop:')) return const SizedBox.shrink();
-      final line = text.startsWith('gift:') ? 'A block of Luarzinho changed hands.' : text;
+      final line = text.startsWith('gift:') ? uiCopy('A block of luarzinho changed hands.') : text;
       return Padding(padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12), child: Center(child: Text(line, textAlign: TextAlign.center)));
     }
     final foreground = mine ? ink : lime;
@@ -623,30 +685,16 @@ class _Bubble extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (kind == 'sticker') StickerMark(id: text, onInk: mine),
-                        if (kind == 'image') FutureBuilder<File?>(
-                          future: media('${message['media']}'),
-                          builder: (context, snapshot) {
-                            final file = snapshot.data;
-                            if (file == null) return const LuarMotion(size: 18, label: 'Photo');
-                            return GestureDetector(
-                              onTap: onPress != null
-                                  ? null
-                                  : () {
-                                      Navigator.of(context).push(PageRouteBuilder<void>(
-                                        transitionDuration: const Duration(milliseconds: 180),
-                                        reverseTransitionDuration: const Duration(milliseconds: 140),
-                                        pageBuilder: (_, __, ___) => _PhotoPage(file: file),
-                                        transitionsBuilder: (_, animation, __, child) => FadeTransition(opacity: animation, child: child),
-                                      ));
-                                    },
-                              child: ClipRRect(
-                                borderRadius: luarRadius,
-                                child: Image.file(file, gaplessPlayback: true),
-                              ),
-                            );
-                          },
-                        ),
-                        if (kind != 'sticker' && kind != 'image') Text(text),
+                        if (kind == 'image') _PhotoThumb(id: '${message['media']}', media: media, onPress: onPress),
+                        if (kind == 'bundle') ...[
+                          for (final photo in _photosOf(message))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: _PhotoThumb(id: photo, media: media, onPress: onPress),
+                            ),
+                          if (text.isNotEmpty) Text(text),
+                        ],
+                        if (kind != 'sticker' && kind != 'image' && kind != 'bundle') Text(text),
                         const SizedBox(height: 4),
                         if (mine)
                           Row(
@@ -661,7 +709,7 @@ class _Bubble extends StatelessWidget {
                                 const SizedBox(width: 8),
                                 GestureDetector(
                                   onTap: onCancel,
-                                  child: Text('Cancel', style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
+                                  child: Text(uiCopy('Cancel'), style: TextStyle(color: foreground, fontSize: 11, decoration: TextDecoration.underline)),
                                 ),
                               ],
                             ],
@@ -684,6 +732,46 @@ class _Bubble extends StatelessWidget {
   }
 }
 
+List<String> _photosOf(Map<String, dynamic> message) {
+  final raw = message['photos'];
+  if (raw is List) return raw.map((item) => '$item').where((item) => item.isNotEmpty).toList();
+  return const [];
+}
+
+class _PhotoThumb extends StatelessWidget {
+  const _PhotoThumb({required this.id, required this.media, this.onPress});
+  final String id;
+  final Future<File?> Function(String id) media;
+  final VoidCallback? onPress;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File?>(
+      future: media(id),
+      builder: (context, snapshot) {
+        final file = snapshot.data;
+        if (file == null) return LuarMotion(size: 18, label: uiCopy('Photo'));
+        return GestureDetector(
+          onTap: onPress != null
+              ? null
+              : () {
+                  Navigator.of(context).push(PageRouteBuilder<void>(
+                    transitionDuration: const Duration(milliseconds: 180),
+                    reverseTransitionDuration: const Duration(milliseconds: 140),
+                    pageBuilder: (_, __, ___) => _PhotoPage(file: file),
+                    transitionsBuilder: (_, animation, __, child) => FadeTransition(opacity: animation, child: child),
+                  ));
+                },
+          child: ClipRRect(
+            borderRadius: luarRadius,
+            child: Image.file(file, gaplessPlayback: true),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _PhotoPage extends StatelessWidget {
   const _PhotoPage({required this.file});
   final File file;
@@ -694,10 +782,10 @@ class _PhotoPage extends StatelessWidget {
       backgroundColor: ink,
       appBar: AppBar(
         backgroundColor: ink,
-        title: const Text('Photo'),
+        title: Text(uiCopy('Photo')),
         actions: [
           IconButton(
-            tooltip: 'Close',
+            tooltip: uiCopy('Close'),
             onPressed: () => Navigator.of(context).pop(),
             icon: const Icon(Icons.close, color: lime),
           ),

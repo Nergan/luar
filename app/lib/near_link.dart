@@ -84,7 +84,7 @@ class NearLink {
   bool _started = false;
   bool _arming = false;
   bool _unsupported = false;
-  String _nick = 'Luar';
+  String _nick = 'luar';
   Timer? _prune;
   Timer? _locationWatch;
   Timer? _gone;
@@ -95,7 +95,7 @@ class NearLink {
   bool _drainingSize = false;
 
   Future<void> start(String nick) async {
-    _nick = nick.trim().isEmpty ? 'Luar' : nick.trim();
+    _nick = nick.trim().isEmpty ? 'luar' : nick.trim();
     await stop();
     _closing = false;
     _unsupported = false;
@@ -108,7 +108,7 @@ class NearLink {
     }
     if (_central.state == BluetoothLowEnergyState.unsupported || _peripheral.state == BluetoothLowEnergyState.unsupported) {
       _unsupported = true;
-      _emit(NearRadio(false, note: 'This phone cannot advertise a Bluetooth meeting.'));
+      _emit(NearRadio(false, note: 'this phone cannot advertise a bluetooth meeting.'));
       return;
     }
     await _arm();
@@ -130,7 +130,7 @@ class NearLink {
       _armLocationHint();
       _emit(NearRadio(true));
     } catch (_) {
-      _emit(NearRadio(false, note: 'This phone could not start Bluetooth.'));
+      _emit(NearRadio(false, note: 'this phone could not start bluetooth.'));
     } finally {
       _arming = false;
     }
@@ -153,13 +153,13 @@ class NearLink {
         await send(_leadFrame!);
         return;
       } on _NotLuar {
-        await _fail('That phone is not running this Luar.');
+        await _fail('that phone is not running this luar.');
         return;
       } catch (error) {
         missed = error;
       }
     }
-    if (missed != null) await _fail('Luar could not open the Bluetooth link.');
+    if (missed != null) await _fail('luar could not open the bluetooth link.');
   }
 
   Future<void> _open(NearPeer peer) async {
@@ -446,7 +446,7 @@ class NearLink {
     final heard = readLuarName(raw, _mark);
     final id = heard != null ? heard.token : (mark != null && mark.length >= 6 ? _hex(mark) : event.peripheral.uuid.toString());
     final name = heard?.nick ?? raw?.trim();
-    _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'Luar' : name, event.peripheral, DateTime.now());
+    _peers[id] = NearPeer(id, name == null || name.isEmpty ? 'luar' : name, event.peripheral, DateTime.now());
     _dropStale();
   }
 
@@ -548,7 +548,7 @@ class NearLink {
     final service = await Permission.locationWhenInUse.serviceStatus;
     if (asked.isGranted && service != ServiceStatus.disabled) return;
     _emit(NearHint(
-      'Bluetooth finds the other phone. On this Android version that search also needs location permission, because the system hides nearby devices until location is allowed. Luar does not read where you are. Allow location, and leave it on.',
+      'bluetooth finds the other phone. on this android version that search also needs location permission, because the system hides nearby devices until location is allowed. luar does not read where you are. allow location, and leave it on.',
     ));
   }
 
@@ -584,7 +584,7 @@ class NearLink {
     if (_gone != null) return;
     _gone = Timer(const Duration(milliseconds: 800), () {
       _gone = null;
-      unawaited(_fail('The other phone left.'));
+      unawaited(_fail('the other phone left.'));
     });
   }
 

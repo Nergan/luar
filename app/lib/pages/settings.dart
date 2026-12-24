@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../format.dart';
 import '../service.dart';
 import '../session.dart';
 import '../theme.dart';
@@ -49,16 +50,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(title: Text(uiCopy('Settings'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Text('Luar $version'),
+          Text(uiCopy('luar $version')),
           const SizedBox(height: 16),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Check the mailbox in the background'),
-            subtitle: const Text('Turning this off removes the Luar is active notification.'),
+            title: Text(uiCopy('Check the mailbox in the background')),
+            subtitle: Text(uiCopy('Turning this off removes the luar is active notification.')),
             value: checking,
             onChanged: (value) async {
               setState(() => checking = value);
@@ -77,20 +78,20 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                     if (mounted) {
                       setState(() {
                         asking = false;
-                        health = up ? 'The mailbox answered.' : 'The mailbox did not answer.';
+                        health = up ? uiCopy('The mailbox answered.') : uiCopy('The mailbox did not answer.');
                       });
                     }
                   },
-            child: const Text('Check mailbox'),
+            child: Text(uiCopy('Check mailbox')),
           ),
           if (asking)
-            const Padding(padding: EdgeInsets.only(top: 12), child: Center(child: LuarMotion(size: 32, label: 'Checking the mailbox')))
+            Padding(padding: const EdgeInsets.only(top: 12), child: Center(child: LuarMotion(size: 32, label: uiCopy('Checking the mailbox'))))
           else if (health.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 12), child: Text(health)),
           const SizedBox(height: 24),
           const Divider(color: lime, thickness: 2),
           const SizedBox(height: 12),
-          const Text('Luar does not use the microphone. The pad is mixed from the camera, the motion sensor, and the phone’s random generator.'),
+          Text(uiCopy('luar does not use the microphone. The pad is mixed from the camera, the motion sensor, and the phone’s random generator.')),
         ],
       ),
     );

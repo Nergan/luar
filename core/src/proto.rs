@@ -28,6 +28,9 @@ pub const KIND_REACTION: u8 = 2;
 pub const KIND_STICKER: u8 = 3;
 pub const KIND_IMAGE: u8 = 4;
 pub const KIND_SERVICE: u8 = 5;
+pub const KIND_BUNDLE: u8 = 6;
+pub const BUNDLE_MAX_PHOTOS: usize = 10;
+pub const BUNDLE_MAX_BYTES: usize = 3_500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Range {
@@ -65,12 +68,75 @@ pub fn kind_limit(kind: u8) -> usize {
         KIND_REACTION | KIND_STICKER => 32,
         KIND_IMAGE => 1_500_000,
         KIND_SERVICE => 1_200,
+        KIND_BUNDLE => BUNDLE_MAX_BYTES,
         _ => 0,
     }
 }
 
 pub fn allows_reserve(kind: u8) -> bool {
-    kind != KIND_IMAGE
+    kind != KIND_IMAGE && kind != KIND_BUNDLE
+}
+
+/// One composed message: optional text, then photos in the order the person set.
+pub fn encode_bundle(text: &str, photos: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    if photos.is_empty() {
+        return Err("A bundle needs at least one photo.".into());
+    }
+    if photos.len() > BUNDLE_MAX_PHOTOS {
+        return Err("Keep a message to ten photos.".into());
+    }
+    let text_bytes = text.as_bytes();
+    if text_bytes.len() > 4_000 {
+        return Err("This note is too large for one send.".into());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&(text_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(text_bytes);
+    out.extend_from_slice(&(photos.len() as u16).to_le_bytes());
+    for photo in photos {
+        if photo.is_empty() || photo.len() > 1_500_000 {
+            return Err("Luar can send a photo up to 1.5 MB.".into());
+        }
+        out.extend_from_slice(&(photo.len() as u32).to_le_bytes());
+        out.extend_from_slice(photo);
+    }
+    if out.len() > BUNDLE_MAX_BYTES {
+        return Err("Those photos together are too large for one send.".into());
+    }
+    Ok(out)
+}
+
+pub fn decode_bundle(body: &[u8]) -> Result<(String, Vec<Vec<u8>>), String> {
+    if body.len() < 6 {
+        return Err("That message is cut off.".into());
+    }
+    let text_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+    if body.len() < 6 + text_len {
+        return Err("That message is cut off.".into());
+    }
+    let text = String::from_utf8(body[4..4 + text_len].to_vec()).map_err(|_| "Text notes have to be UTF-8.".to_string())?;
+    let count = u16::from_le_bytes(body[4 + text_len..6 + text_len].try_into().unwrap()) as usize;
+    if count == 0 || count > BUNDLE_MAX_PHOTOS {
+        return Err("That message has the wrong number of photos.".into());
+    }
+    let mut at = 6 + text_len;
+    let mut photos = Vec::with_capacity(count);
+    for _ in 0..count {
+        if body.len() < at + 4 {
+            return Err("That message is cut off.".into());
+        }
+        let len = u32::from_le_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        if len == 0 || len > 1_500_000 || body.len() < at + len {
+            return Err("That message is cut off.".into());
+        }
+        photos.push(body[at..at + len].to_vec());
+        at += len;
+    }
+    if at != body.len() {
+        return Err("That message has extra bytes.".into());
+    }
+    Ok((text, photos))
 }
 
 pub fn encode_plain(id: &[u8; 16], kind: u8, ack_got: u64, body: &[u8]) -> Vec<u8> {
@@ -324,6 +390,14 @@ mod tests {
     fn short_reaction_costs_one_small_bucket() {
         assert_eq!(cost_of(1), 64);
         assert_eq!(cost_of(60), 160);
+    }
+
+    #[test]
+    fn a_bundle_keeps_text_and_photo_order() {
+        let packed = encode_bundle("hello", &[vec![1, 2, 3], vec![9, 8]]).unwrap();
+        let (text, photos) = decode_bundle(&packed).unwrap();
+        assert_eq!(text, "hello");
+        assert_eq!(photos, vec![vec![1, 2, 3], vec![9, 8]]);
     }
 
     #[test]

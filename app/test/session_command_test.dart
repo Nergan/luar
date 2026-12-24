@@ -6,13 +6,13 @@ void main() {
     final session = Session();
     final reply = await session.command({'op': 'sync'});
     expect(reply['ok'], isFalse);
-    expect(reply['error'], 'Luar is still opening.');
+    expect(reply['error'], 'luar is still opening.');
   });
 
   test('a lock held by the background check is not described as broken files', () {
     final session = Session();
     expect(session.openFailure('Bad state: Luar is already running. Close the other window and try again.'), contains('background check'));
-    expect(session.openFailure('disk full'), 'Luar could not open its private files.');
+    expect(session.openFailure('disk full'), 'luar could not open its private files.');
   });
 
   test('sync stays off the pad while two phones are meeting', () async {

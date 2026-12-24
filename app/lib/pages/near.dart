@@ -55,8 +55,8 @@ class _NearPageState extends State<NearPage> {
   bool padOpen = false;
   int gotStream = 0;
   int sentStream = 0;
+  int span = 0;
   DateTime _lastHeal = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _meterAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _ackAt = DateTime.fromMillisecondsSinceEpoch(0);
   final List<(int, Uint8List)> _earlyPad = [];
   final BytesBuilder _padInbox = BytesBuilder(copy: false);
@@ -167,7 +167,7 @@ class _NearPageState extends State<NearPage> {
       case NearHint(:final text):
         if (phase == _Phase.browse || phase == _Phase.opening) setState(() => hint = text);
       case NearHelloEvent(:final nick, :final ceiling, :final conv):
-        peerName = nick.isEmpty ? 'Luar' : nick;
+        peerName = nick.isEmpty ? 'luar' : nick;
         peerCeiling = ceiling;
         if (_convEmpty()) {
           convBytes.setAll(0, conv);
@@ -218,6 +218,7 @@ class _NearPageState extends State<NearPage> {
         unawaited(_takePad(offset, bytes));
       case PadAck(:final got):
         gotStream = got;
+        if (role == 0) _aimShared();
         if (role == 0 && !sending && got < sentStream) unawaited(_resend(got));
       case HashMsg(:final hash):
         remoteHash = hash;
@@ -381,9 +382,8 @@ class _NearPageState extends State<NearPage> {
         final data = base64Decode('${step['data_b64'] ?? ''}');
         final offset = (step['offset'] as num?)?.toInt() ?? 0;
         sentStream = (step['got'] as num?)?.toInt() ?? sentStream;
-        final filled = (step['filled'] as num?)?.toInt() ?? 0;
-        final total = (step['total'] as num?)?.toInt() ?? 0;
-        _showMeter(total == 0 ? 0 : filled / total);
+        span = (step['span'] as num?)?.toInt() ?? span;
+        _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt(), handing: data.isNotEmpty);
         if (data.isNotEmpty) await _sendPiece(offset, data);
         if (step['done'] == true) {
           localHash = base64Decode('${step['hash_b64']}');
@@ -402,7 +402,7 @@ class _NearPageState extends State<NearPage> {
     }
     if (!mounted || phase != _Phase.generating) return;
     _swept = true;
-    if (mounted) setState(() => meter = 1);
+    _aimShared();
     await _commit();
   }
 
@@ -438,14 +438,22 @@ class _NearPageState extends State<NearPage> {
     return mounted && phase == _Phase.generating;
   }
 
-  void _showMeter(double value) {
-    if (!mounted) return;
-    final now = DateTime.now();
-    if (value < 1 && now.difference(_meterAt).inMilliseconds < 80) {
-      meter = value;
+  void _aimShared({int? filled, int? total, bool handing = false}) {
+    if (role == 0 && !handing && localHash == null && (filled ?? 0) < (total ?? 0)) {
+      _showMeter(0);
       return;
     }
-    _meterAt = now;
+    final got = role == 0 ? gotStream : gotStream;
+    var value = span <= 0 ? 0.0 : got / span;
+    if (value < 0) value = 0;
+    if (value > 1) value = 1;
+    if (!saved && value >= 1) value = 0.999;
+    if (saved) value = 1;
+    _showMeter(value);
+  }
+
+  void _showMeter(double value) {
+    if (!mounted) return;
     setState(() => meter = value);
   }
 
@@ -512,9 +520,8 @@ class _NearPageState extends State<NearPage> {
       return;
     }
     gotStream = (step['got'] as num?)?.toInt() ?? gotStream;
-    final filled = (step['filled'] as num?)?.toInt() ?? 0;
-    final total = (step['total'] as num?)?.toInt() ?? 0;
-    _showMeter(total == 0 ? 0 : filled / total);
+    span = (step['span'] as num?)?.toInt() ?? span;
+    _aimShared();
     final now = DateTime.now();
     if (step['done'] == true || now.difference(_ackAt).inMilliseconds >= 40) {
       _ackAt = now;
@@ -526,7 +533,7 @@ class _NearPageState extends State<NearPage> {
     repeat = frame;
     unawaited(link.send(frame));
     _swept = true;
-    _showMeter(1);
+    _aimShared();
     await _commit();
   }
 
@@ -554,6 +561,7 @@ class _NearPageState extends State<NearPage> {
     savedConv = '${savedReply['conv']}';
     savedName = '${savedReply['name'] ?? peerName}';
     saved = true;
+    _showMeter(1);
     _openIfReady();
   }
 
@@ -571,7 +579,7 @@ class _NearPageState extends State<NearPage> {
     }
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: savedConv, name: savedName.isEmpty ? 'In person' : savedName)),
+      MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: savedConv, name: savedName.isEmpty ? uiCopy('In person') : savedName)),
     );
   }
 
@@ -582,7 +590,7 @@ class _NearPageState extends State<NearPage> {
     if (!mounted) return;
     setState(() {
       phase = _Phase.notice;
-      note = text;
+      note = uiCopy(text);
     });
   }
 
@@ -626,7 +634,7 @@ class _NearPageState extends State<NearPage> {
             children: [
               Text(bytesLabel(agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               const SizedBox(height: 28),
-              if (generating) const LuarMotion(size: 36, label: 'Sharing the pad')
+              if (generating) LuarMotion(size: 36, label: uiCopy('Sharing the pad'))
               else if (agree.mark == NearMark.theyLocked) ...[
                 RoundMark(icon: Icons.check, active: false, onPressed: _agreeLock),
                 const SizedBox(height: 18),
@@ -634,7 +642,7 @@ class _NearPageState extends State<NearPage> {
               ] else
                 RoundMark(icon: Icons.check, active: agree.mark == NearMark.iLocked, onPressed: agree.mark == NearMark.sizing ? _lock : null),
               const SizedBox(height: 28),
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              TextButton(onPressed: () => Navigator.pop(context), child: Text(uiCopy('Cancel'))),
             ],
           ),
         ),
@@ -643,7 +651,7 @@ class _NearPageState extends State<NearPage> {
   }
 
   Widget _incoming() {
-    final who = peerName.isEmpty ? 'Someone' : peerName;
+    final who = peerName.isEmpty ? uiCopy('Someone') : peerName;
     return Scaffold(
       backgroundColor: ink,
       body: Center(
@@ -652,9 +660,9 @@ class _NearPageState extends State<NearPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('$who wants to meet.', textAlign: TextAlign.center, style: const TextStyle(fontSize: 22)),
+              Text('$who ${uiCopy('wants to meet.')}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 22)),
               const SizedBox(height: 8),
-              const Text('Check the name, then accept or decline.', textAlign: TextAlign.center),
+              Text(uiCopy('Check the name, then accept or decline.'), textAlign: TextAlign.center),
               const SizedBox(height: 24),
               RoundMark(icon: Icons.check, active: true, onPressed: _accept),
               const SizedBox(height: 18),
@@ -676,7 +684,7 @@ class _NearPageState extends State<NearPage> {
             left: 24,
             right: 24,
             bottom: 28 + MediaQuery.paddingOf(context).bottom,
-            child: OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+            child: OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(uiCopy('Close'))),
           ),
         ],
       ),
@@ -686,19 +694,19 @@ class _NearPageState extends State<NearPage> {
   Widget _list() {
     final waiting = phase == _Phase.waiting;
     return Scaffold(
-      appBar: AppBar(title: Text(waiting ? 'Waiting' : 'Nearby')),
+      appBar: AppBar(title: Text(uiCopy(waiting ? 'Waiting' : 'Nearby'))),
       body: waiting
-          ? const Center(child: LuarMotion(kind: LuarMotionKind.answer, size: 140, label: 'Waiting for an answer'))
+          ? Center(child: LuarMotion(kind: LuarMotionKind.answer, size: 140, label: uiCopy('Waiting for an answer')))
           : phase == _Phase.radio
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(28),
                     child: Text(
                       denied
-                          ? 'Luar needs Bluetooth to meet the other phone.'
+                          ? uiCopy('luar needs bluetooth to meet the other phone.')
                           : radioNote.isNotEmpty
-                              ? radioNote
-                              : 'Turn Bluetooth on to meet nearby.',
+                              ? uiCopy(radioNote)
+                              : uiCopy('Turn bluetooth on to meet nearby.'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 20),
                     ),
@@ -711,7 +719,7 @@ class _NearPageState extends State<NearPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const LuarMotion(kind: LuarMotionKind.seek, size: 140, label: 'Looking for another Luar nearby'),
+                            LuarMotion(kind: LuarMotionKind.seek, size: 140, label: uiCopy('Looking for another luar nearby')),
                             if (hint.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               Text(hint, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),

@@ -34,9 +34,9 @@ class Session extends ChangeNotifier {
       if (last.isEmpty || last == 'window') return;
       await _stuck(last);
     } on TimeoutException {
-      bootError = 'Luar could not open its private files.';
+      bootError = 'luar could not open its private files.';
     } catch (_) {
-      bootError = 'Luar could not open its private files.';
+      bootError = 'luar could not open its private files.';
     }
     notifyListeners();
   }
@@ -58,10 +58,16 @@ class Session extends ChangeNotifier {
     }
     final current = bridge;
     if (current == null) {
-      return Future.value({'ok': false, 'error': 'Luar is still opening.'});
+      return Future.value({'ok': false, 'error': 'luar is still opening.'});
     }
     if (request['op'] == 'sync') {
       return _syncing ??= _invoke(current, request).whenComplete(() => _syncing = null);
+    }
+    if (request['op'] == 'recall') {
+      final pending = _syncing;
+      if (pending != null) {
+        return pending.then((_) => _invoke(current, request));
+      }
     }
     return _invoke(current, request);
   }
@@ -70,7 +76,7 @@ class Session extends ChangeNotifier {
     try {
       return await current.command(request);
     } catch (_) {
-      return {'ok': false, 'error': 'Luar could not finish that step.'};
+      return {'ok': false, 'error': 'luar could not finish that step.'};
     }
   }
 
@@ -108,7 +114,7 @@ class Session extends ChangeNotifier {
         last = '$error';
         opened?.close();
         if (last.contains('already running') && await anotherLuarWindow()) {
-          bootError = 'Luar is already open.';
+          bootError = 'luar is already open.';
           notifyListeners();
           await closeThisWindow();
           return 'window';
@@ -132,9 +138,9 @@ class Session extends ChangeNotifier {
 
   String openFailure(String detail) {
     if (detail.contains('already running')) {
-      return 'Luar is busy finishing a background check.';
+      return 'luar is busy finishing a background check.';
     }
-    return 'Luar could not open its private files.';
+    return 'luar could not open its private files.';
   }
 
   void setMeeting(bool value) {

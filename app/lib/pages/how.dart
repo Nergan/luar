@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../format.dart';
 import '../theme.dart';
 
 class HowPage extends StatelessWidget {
@@ -8,31 +9,31 @@ class HowPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('How Luar works')),
+      appBar: AppBar(title: Text(uiCopy('How luar works'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
-        children: const [
-          Text('Two phones, one pad', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
-          SizedBox(height: 12),
+        children: [
+          Text(uiCopy('Two phones, one pad'), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 12),
           _Sketch(
-            caption: 'In person. The phone that asks builds the pad and sends those bytes over Bluetooth.',
+            caption: uiCopy('In person. The phone that asks builds the pad and sends those bytes over bluetooth.'),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _Handset('Asks'),
-                Icon(Icons.bluetooth, color: lime, size: 28),
-                _Handset('Accepts'),
+                _Handset(uiCopy('Asks')),
+                const Icon(Icons.bluetooth, color: lime, size: 28),
+                _Handset(uiCopy('Accepts')),
               ],
             ),
           ),
-          SizedBox(height: 8),
-          Text('You meet in person. One phone picks the other from the nearby list and sends a request. The other accepts or declines. Both phones then choose the same amount of Luarzinho on a shared slider. The phone that asked builds the pad and sends it over Bluetooth. The chat opens only after both phones have the same bytes.'),
-          SizedBox(height: 16),
-          Text('Sending spends it', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
+          Text(uiCopy('You meet in person. One phone picks the other from the nearby list and sends a request. The other accepts or declines. Both phones then choose the same amount of luarzinho on a shared slider. The phone that asked builds the pad and sends it over bluetooth. The chat opens only after both phones have the same bytes.')),
+          const SizedBox(height: 16),
+          Text(uiCopy('Sending spends it'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
           _Sketch(
-            caption: 'One stretch seals one note. Those bytes are then gone.',
-            child: Row(
+            caption: uiCopy('One stretch seals one note. Those bytes are then gone.'),
+            child: const Row(
               children: [
                 Expanded(child: _Pad()),
                 SizedBox(width: 10),
@@ -42,30 +43,30 @@ class HowPage extends StatelessWidget {
               ],
             ),
           ),
-          SizedBox(height: 8),
-          Text('A note is hidden by XOR and sealed with a one-time tag. Those bytes are then punched out of the pad. They cannot hide a second note. The bar is the notes this phone can still send. Sending spends those notes, and the other phone erases the same bytes when the note arrives. Reading leaves the other half of the pad untouched. The bar tells you the cost in notes before you send. A note says sending as soon as you send it, and not delivered if the mailbox refuses it. The cost sits beside that status. Cancel stops a note that has not arrived, and the notes it spent stay spent. It says sent once the other phone has it, and seen once that phone opens the chat. Hold the row a note sits on to select it. A photo stays attached until you send it. Tap a photo to open it. Several can be selected, and Delete removes them on both phones. Deleting the chat removes it here and tells the other phone. Their copy stays until they open it and leave.'),
-          SizedBox(height: 16),
-          Text('Within a week of each other', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
+          Text(uiCopy('A note is hidden by xor and sealed with a one-time tag. Those bytes are then punched out of the pad. They cannot hide a second note. The bar is the unused luarzinho left on both phones, counted one byte at a time. Sending spends those bytes, and the other phone erases the same bytes when the note arrives. The bar tells you the cost in luarzinho before you send. A note says sending as soon as you send it, and not delivered if the mailbox refuses it. The cost sits beside that status. Cancel stops a note that has not arrived, and the luarzinho it spent stay spent. It says sent once the other phone has it, and seen once that phone opens the chat. Hold the row a note sits on to select it. Photos stay attached until you send them, and several photos travel as one message. Tap a photo to open it. Several notes can be selected, and delete removes them on both phones. Deleting the chat removes it here and tells the other phone. Their copy stays until they leave it or tap it in the list.')),
+          const SizedBox(height: 16),
+          Text(uiCopy('Within a week of each other'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
           _Sketch(
-            caption: 'Both online inside this week: the server still holds the sealed copy.',
-            child: _Span(late: false),
+            caption: uiCopy('Both online inside this week: the server still holds the sealed copy.'),
+            child: const _Span(late: false),
           ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
           _Sketch(
-            caption: 'Further apart: the server has dropped it. This phone still has it and sends the same sealed blob again once you are both online within a week.',
-            child: _Span(late: true),
+            caption: uiCopy('Further apart: the server has dropped it. This phone still has it and sends the same sealed blob again once you are both online within a week.'),
+            child: const _Span(late: true),
           ),
-          SizedBox(height: 8),
-          Text('A note arrives only if both phones come online no more than a week apart. The sealed blob stays on this phone until the other one has it. A copy sits on the server for seven days, then the server deletes it. The server cannot read the note and cannot prove who wrote it.'),
-          SizedBox(height: 16),
-          Text('What this lock is not', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          SizedBox(height: 8),
-          Text('If the pad file is gone, the notes that used it are gone too. Cancelling a note that has not arrived does not give those notes back.'),
-          SizedBox(height: 16),
-          Divider(color: lime, thickness: 2),
-          SizedBox(height: 16),
-          Text('Keep the phones near each other. Read the name before you accept.'),
+          const SizedBox(height: 8),
+          Text(uiCopy('A note arrives only if both phones come online no more than a week apart. The sealed blob stays on this phone until the other one has it. A copy sits on the server for seven days, then the server deletes it. The server cannot read the note and cannot prove who wrote it.')),
+          const SizedBox(height: 16),
+          Text(uiCopy('What this lock is not'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(uiCopy('If the pad file is gone, the notes that used it are gone too. Cancelling a note that has not arrived does not give those luarzinho back.')),
+          const SizedBox(height: 16),
+          const Divider(color: lime, thickness: 2),
+          const SizedBox(height: 16),
+          Text(uiCopy('Keep the phones near each other. Read the name before you accept.')),
         ],
       ),
     );
@@ -145,7 +146,7 @@ class _Seal extends StatelessWidget {
       height: 36,
       alignment: Alignment.center,
       decoration: BoxDecoration(border: Border.all(color: lime, width: 2)),
-      child: const Text('seal', style: TextStyle(fontSize: 11)),
+      child: Text(uiCopy('seal'), style: const TextStyle(fontSize: 11)),
     );
   }
 }
@@ -159,7 +160,7 @@ class _Span extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _Mark('You'),
+        _Mark(uiCopy('You')),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.only(top: 4),
@@ -167,13 +168,13 @@ class _Span extends StatelessWidget {
               children: [
                 Container(height: 2, color: lime),
                 const SizedBox(height: 14),
-                const Text('7 days', style: TextStyle(fontSize: 12)),
+                Text(uiCopy('7 days'), style: const TextStyle(fontSize: 12)),
               ],
             ),
           ),
         ),
         if (late) const SizedBox(width: 36),
-        const _Mark('Them'),
+        _Mark(uiCopy('Them')),
       ],
     );
   }

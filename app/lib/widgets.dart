@@ -110,10 +110,10 @@ class BalanceBar extends StatelessWidget {
           const SizedBox(height: 4),
           Row(
             children: [
-              Expanded(child: Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+              Expanded(child: Text(stockLabel(balance), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]))),
               if (aside != null && aside!.isNotEmpty) ...[
                 const SizedBox(width: 8),
-                Flexible(child: Text(aside!, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12))),
+                Flexible(child: Text(aside!, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]))),
               ],
             ],
           ),
@@ -436,7 +436,7 @@ class _CalmNoticeState extends State<CalmNotice> with SingleTickerProviderStateM
             ),
             child: Padding(
               padding: const EdgeInsets.all(20),
-              child: Text(widget.text, textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)),
+              child: Text(uiCopy(widget.text), textAlign: TextAlign.center, style: const TextStyle(color: lime, fontSize: 18)),
             ),
           ),
         ),
@@ -637,18 +637,63 @@ class DownloadFill extends StatelessWidget {
 }
 
 Future<bool> confirmForgetChat(BuildContext context, String name) {
-  final who = name.trim().isEmpty ? 'This chat' : name.trim();
+  final who = name.trim().isEmpty ? uiCopy('This chat') : name.trim();
   return showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Delete this chat?'),
-      content: Text('$who leaves this phone now. The other phone keeps the chat until someone there opens it and sees that it was deleted.'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
-        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
-      ],
-    ),
+    builder: (context) => _ForgetChatDialog(who: who),
   ).then((yes) => yes == true);
+}
+
+class _ForgetChatDialog extends StatefulWidget {
+  const _ForgetChatDialog({required this.who});
+  final String who;
+
+  @override
+  State<_ForgetChatDialog> createState() => _ForgetChatDialogState();
+}
+
+class _ForgetChatDialogState extends State<_ForgetChatDialog> {
+  int left = 5;
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (left <= 1) {
+        _tick?.cancel();
+        setState(() => left = 0);
+        return;
+      }
+      setState(() => left -= 1);
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = left == 0;
+    return AlertDialog(
+      title: Text(uiCopy('Delete this chat?')),
+      content: Text('${widget.who} ${uiCopy('leaves this phone now. The other phone will see that this chat was deleted.')}'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(uiCopy('Keep'))),
+        SizedBox(
+          width: 108,
+          child: TextButton(
+            onPressed: ready ? () => Navigator.pop(context, true) : null,
+            child: Text(ready ? uiCopy('Delete') : uiCopy('Delete in $left')),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Moves the drawn fraction toward a real one. It never runs ahead of [aim].
@@ -742,7 +787,7 @@ class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateM
   @override
   void didUpdateWidget(BorderDial old) {
     super.didUpdateWidget(old);
-    if (!widget.live || _finger != null || widget.progress == _to) return;
+    if (_finger != null || widget.progress == _to) return;
     final next = widget.progress;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _finger != null) return;
@@ -766,7 +811,6 @@ class _BorderDialState extends State<BorderDial> with SingleTickerProviderStateM
   }
 
   double get _shown {
-    if (!widget.live) return widget.progress.clamp(0.0, 1.0);
     final finger = _finger;
     if (finger != null) return finger.clamp(0.0, 1.0);
     final t = Curves.easeOut.transform(_ease.value);
@@ -1097,7 +1141,7 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
         final limit = constraints.maxWidth;
         final bounded = limit.isFinite && limit > 0;
         final slot = bounded ? (limit - 18).clamp(0.0, limit) : double.infinity;
-        final sample = widget.controller.text.isEmpty ? 'Your name' : widget.controller.text;
+        final sample = widget.controller.text.isEmpty ? uiCopy('Your name') : widget.controller.text;
         final painter = TextPainter(
           text: TextSpan(text: sample, style: style),
           textScaler: MediaQuery.textScalerOf(context),
@@ -1132,8 +1176,8 @@ class _NickTitleState extends State<NickTitle> with SingleTickerProviderStateMix
                       style: style,
                       cursorColor: lime,
                       textInputAction: TextInputAction.done,
-                      decoration: const InputDecoration(
-                        hintText: 'Your name',
+                      decoration: InputDecoration(
+                        hintText: uiCopy('Your name'),
                         isDense: true,
                         contentPadding: EdgeInsets.zero,
                         filled: false,

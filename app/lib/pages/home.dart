@@ -150,7 +150,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       chats.sort((a, b) => ((b['at'] as num?)?.toInt() ?? 0).compareTo((a['at'] as num?)?.toInt() ?? 0));
       if (reply['ok'] == false) {
         final message = '${reply['error'] ?? ''}';
-        error = message == 'Luar is still opening.' ? '' : message;
+        error = message == 'Luar is still opening.' || message == 'luar is still opening.' ? '' : uiCopy(message);
       } else {
         error = '';
       }
@@ -190,7 +190,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (reply['ok'] != true) {
       setState(() {
         leaving.remove(conv);
-        error = '${reply['error'] ?? 'This chat could not be deleted.'}';
+        error = uiCopy('${reply['error'] ?? 'This chat could not be deleted.'}');
       });
       return;
     }
@@ -200,7 +200,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _meet() async {
     if (ceiling < meetingPair) {
-      setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
+      setState(() => error = uiCopy('Free some space. luar needs at least 256 kb plus a little left over.'));
       return;
     }
     await _nickReady;
@@ -239,11 +239,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Luar ${update!.version} is ready.'),
+                  Text(uiCopy('luar ${update!.version} is ready.')),
                   const SizedBox(height: 8),
                   installing
-                      ? DownloadFill(label: 'Downloading ${(progress * 100).round()}%', progress: progress)
-                      : FilledButton(onPressed: _install, child: const Text('Install update')),
+                      ? DownloadFill(label: uiCopy('Downloading ${(progress * 100).round()}%'), progress: progress)
+                      : FilledButton(onPressed: _install, child: Text(uiCopy('Install update'))),
                 ],
               ),
             ),
@@ -256,14 +256,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: !listed
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    children: const [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: 'Opening your chats')))],
+                    children: [SizedBox(height: 160, child: Center(child: LuarMotion(size: 88, label: uiCopy('Opening your chats'))))],
                   )
                 : chats.isEmpty
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(24, 24, 24, 88),
-                    children: const [
-                      Text('No chats yet. Tap Bluetooth, pick the other phone, and you both choose how much Luarzinho to keep.'),
+                    children: [
+                      Text(uiCopy('No chats yet. Tap bluetooth, pick the other phone, and you both choose how much luarzinho to keep.')),
                     ],
                   )
                 : ListView.builder(
@@ -274,7 +274,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       final chat = chats[index];
                       final name = '${chat['name']}';
                       final gone = chat['peer_gone'] == true;
-                      final preview = gone ? 'Deleted by the other phone' : '${chat['preview']}';
+                      final preview = gone ? uiCopy('The other phone deleted this chat.') : '${chat['preview']}';
                       final status = gone ? '' : '${chat['preview_status'] ?? ''}';
                       final spent = noteUnits((chat['preview_cost'] as num?)?.toInt() ?? 0, unitOf(chat));
                       final costLabel = !gone && (status == 'sending' || status == 'mailbox' || status == 'draft' || status == 'error' || status == 'pending') && spent > 0 ? notesLabel(spent) : '';
@@ -287,6 +287,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             Expanded(
                               child: InkWell(
                                 onTap: () async {
+                                  if (gone) {
+                                    setState(() => leaving.add('${chat['conv']}'));
+                                    await widget.session.command({'op': 'delete', 'conv': '${chat['conv']}'});
+                                    await _reload();
+                                    if (mounted) setState(() => leaving.remove('${chat['conv']}'));
+                                    return;
+                                  }
                                   await Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: '${chat['conv']}', name: name)));
                                   await _reload();
                                 },
@@ -299,7 +306,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                         children: [
                                           Flexible(
                                             child: Text(
-                                              name.isEmpty ? 'Unnamed' : name,
+                                              name.isEmpty ? uiCopy('Unnamed') : name,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
@@ -319,7 +326,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ),
                             ),
                             IconButton(
-                              tooltip: 'Delete chat',
+                              tooltip: uiCopy('Delete chat'),
                               onPressed: () => _forget('${chat['conv']}', name),
                               icon: const Icon(Icons.delete_outline),
                             ),
@@ -338,7 +345,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               left: 16,
               right: 88,
               bottom: 20 + MediaQuery.paddingOf(context).bottom,
-              child: const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
+              child: Text(uiCopy('Free some space. luar needs at least 256 kb plus a little left over.')),
             ),
           Positioned(
             right: 16,
@@ -346,7 +353,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             child: SizedBox(
               width: 56,
               height: 52,
-              child: MeetIcon(icon: Icons.bluetooth, tooltip: 'Meet nearby', onPressed: room ? _meet : null),
+              child: MeetIcon(icon: Icons.bluetooth, tooltip: uiCopy('Meet nearby'), onPressed: room ? _meet : null),
             ),
           ),
         ],
@@ -363,11 +370,11 @@ class _ChatPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final body = preview.isEmpty ? 'No notes yet' : preview;
+    final body = preview.isEmpty ? uiCopy('No notes yet') : preview;
     if (status == 'sending' || status == 'mailbox' || status == 'pending' || status == 'draft' || status == 'error') {
       final mark = switch (status) {
-        'error' => const Text('not delivered', style: TextStyle(fontSize: 14)),
-        'mailbox' => const Text('at the mailbox', style: TextStyle(fontSize: 14)),
+        'error' => Text(uiCopy('not delivered'), style: const TextStyle(fontSize: 14)),
+        'mailbox' => Text(uiCopy('at the mailbox'), style: const TextStyle(fontSize: 14)),
         _ => const LuarMotion(size: 16),
       };
       return Row(

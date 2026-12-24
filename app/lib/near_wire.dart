@@ -72,7 +72,7 @@ LuarHeard? readLuarName(String? raw, List<int> self) {
     }
   }
   final nick = name.length > 12 ? name.substring(12).trim() : '';
-  return LuarHeard(hex, nick.isEmpty ? 'Luar' : nick, mine);
+  return LuarHeard(hex, nick.isEmpty ? 'luar' : nick, mine);
 }
 
 /// A row on the nearby screen. The name is the signal a scan response actually

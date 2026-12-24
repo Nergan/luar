@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'format.dart';
 import 'pages/home.dart';
 import 'service.dart';
 import 'session.dart';
@@ -105,7 +106,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Luar',
+      title: 'luar',
       debugShowCheckedModeBanner: false,
       theme: luarTheme(),
       builder: (context, child) {
@@ -131,10 +132,10 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
         listenable: session,
         builder: (context, _) {
           if (session.bootError.isNotEmpty && session.bridge == null) {
-            return Scaffold(body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(session.bootError))));
+            return Scaffold(body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(uiCopy(session.bootError)))));
           }
           if (!session.ready) {
-            return const Scaffold(body: Center(child: LuarMotion(size: 96, label: 'Opening Luar')));
+            return Scaffold(body: Center(child: LuarMotion(size: 96, label: uiCopy('Opening luar'))));
           }
           return HomePage(session: session);
         },

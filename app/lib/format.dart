@@ -1,47 +1,47 @@
 const _guestAdjectives = [
-  'Amber',
-  'Brisk',
-  'Calm',
-  'Cedar',
-  'Clear',
-  'Dusk',
-  'Early',
-  'Faint',
-  'Gentle',
-  'Golden',
-  'Hidden',
-  'Keen',
-  'Kind',
-  'Lunar',
-  'Quiet',
-  'Silver',
-  'Still',
-  'Swift',
-  'Warm',
-  'Wild',
+  'amber',
+  'brisk',
+  'calm',
+  'cedar',
+  'clear',
+  'dusk',
+  'early',
+  'faint',
+  'gentle',
+  'golden',
+  'hidden',
+  'keen',
+  'kind',
+  'lunar',
+  'quiet',
+  'silver',
+  'still',
+  'swift',
+  'warm',
+  'wild',
 ];
 
 const _guestNouns = [
-  'Badger',
-  'Brook',
-  'Comet',
-  'Falcon',
-  'Fern',
-  'Finch',
-  'Harbor',
-  'Heron',
-  'Lark',
-  'Lantern',
-  'Maple',
-  'Moth',
-  'Otter',
-  'Pebble',
-  'Robin',
-  'Sparrow',
-  'Thistle',
-  'Willow',
-  'Wren',
-  'Quartz',
+  'badger',
+  'brook',
+  'comet',
+  'falcon',
+  'fern',
+  'finch',
+  'harbor',
+  'heron',
+  'lark',
+  'lantern',
+  'maple',
+  'moth',
+  'otter',
+  'pebble',
+  'robin',
+  'sparrow',
+  'thistle',
+  'willow',
+  'wren',
+  'quartz',
 ];
 
 /// A stand-in such as `Quiet Heron`. [roll] picks one pair from the two lists.
@@ -60,9 +60,9 @@ bool needsGuestName(String nick) {
 }
 
 String bytesLabel(int bytes) {
-  if (bytes < 1024) return "$bytes B";
-  if (bytes < 1024 * 1024) return _amount(bytes / 1024, "KB");
-  return _amount(bytes / (1024 * 1024), "MB");
+  if (bytes < 1024) return "$bytes b";
+  if (bytes < 1024 * 1024) return _amount(bytes / 1024, "kb");
+  return _amount(bytes / (1024 * 1024), "mb");
 }
 
 String _amount(double value, String unit) {
@@ -73,21 +73,64 @@ String _amount(double value, String unit) {
 }
 
 int unitOf(Map<String, dynamic> balance) {
-  final unit = (balance["unit"] as num?)?.toInt() ?? 160;
-  return unit > 0 ? unit : 160;
+  final unit = (balance["unit"] as num?)?.toInt() ?? 1;
+  return unit > 0 ? unit : 1;
 }
 
-/// Whole notes a body costs. A short note is one, and a longer one rounds up.
+/// Whole luarzinho a body costs. One byte of pad is one luarzinho.
 int noteUnits(int bytes, int unit) {
   if (bytes <= 0 || unit <= 0) return 0;
   return (bytes + unit - 1) ~/ unit;
 }
 
-String notesLabel(int count) => count == 1 ? "1 note" : "$count notes";
+String groupedCount(int count) {
+  final digits = (count < 0 ? 0 : count).toString();
+  final out = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) out.write(' ');
+    out.write(digits[i]);
+  }
+  return out.toString();
+}
+
+String notesLabel(int count) {
+  final shown = groupedCount(count);
+  return count == 1 ? '$shown luarzinho' : '$shown luarzinho';
+}
 
 String stockLabel(Map<String, dynamic> balance) {
   final notes = (balance["notes"] as num?)?.toInt() ?? noteUnits((balance["left"] as num?)?.toInt() ?? 0, unitOf(balance));
-  return "${notesLabel(notes < 0 ? 0 : notes)} to send";
+  return notesLabel(notes < 0 ? 0 : notes);
+}
+
+/// System copy: lowercase, and a single sentence keeps an inverted mark at the front.
+String uiCopy(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return trimmed;
+  final lower = trimmed.toLowerCase();
+  if (_sentenceMarks(lower) != 1) return lower;
+  if (!RegExp(r'[.!?]$').hasMatch(lower)) return lower;
+  final last = lower[lower.length - 1];
+  final body = lower.substring(0, lower.length - 1).trim();
+  if (body.isEmpty) return lower;
+  return switch (last) {
+    '?' => '¿ $body ?',
+    '!' => '¡ $body !',
+    '.' => '. $body .',
+    _ => lower,
+  };
+}
+
+int _sentenceMarks(String text) {
+  return RegExp(r'[.!?]+(?:\s|$)').allMatches(text).length;
+}
+
+int bundleLen(int textLen, List<int> photoLens) {
+  var total = 4 + textLen + 2;
+  for (final len in photoLens) {
+    total += 4 + len;
+  }
+  return total;
 }
 
 /// How full the bar is. One means this side still has every byte it was given.

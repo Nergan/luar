@@ -10,9 +10,9 @@ import 'package:luar/widgets.dart';
 void main() {
   testWidgets('the explanation names the pad and the mailbox', (tester) async {
     await tester.pumpWidget(MaterialApp(theme: luarTheme(), home: const HowPage()));
-    expect(find.text('Two phones, one pad'), findsOneWidget);
-    expect(find.text('Asks'), findsOneWidget);
-    expect(find.text('Accepts'), findsOneWidget);
+    expect(find.text('two phones, one pad'), findsOneWidget);
+    expect(find.text('asks'), findsOneWidget);
+    expect(find.text('accepts'), findsOneWidget);
     await tester.scrollUntilVisible(find.textContaining('no more than a week apart'), 400);
     expect(find.textContaining('no more than a week apart'), findsOneWidget);
     expect(find.textContaining('sealed blob'), findsWidgets);
@@ -99,18 +99,18 @@ void main() {
   });
 
   test('an unset name becomes two words, and User#123 is replaced', () {
-    expect(guestName(0), 'Amber Badger');
-    expect(guestName(1), 'Brisk Badger');
-    expect(guestName(20), 'Amber Brook');
+    expect(guestName(0), 'amber badger');
+    expect(guestName(1), 'brisk badger');
+    expect(guestName(20), 'amber brook');
     expect(guestName(0), isNot(contains('#')));
     final names = {for (var i = 0; i < 200; i++) guestName(i)};
     expect(names.length, greaterThan(100));
     for (final name in names) {
-      expect(RegExp(r'^[A-Z][a-z]+ [A-Z][a-z]+$').hasMatch(name), isTrue);
+      expect(RegExp(r'^[a-z]+ [a-z]+$').hasMatch(name), isTrue);
     }
     expect(needsGuestName(''), isTrue);
     expect(needsGuestName('User#123'), isTrue);
-    expect(needsGuestName('Quiet Heron'), isFalse);
+    expect(needsGuestName('quiet heron'), isFalse);
   });
 
   testWidgets('a 16:9 camera covers the empty band on a taller screen', (tester) async {
@@ -266,7 +266,7 @@ void main() {
         ),
       ),
     ));
-    await tester.tap(find.text('4 MB'));
+    await tester.tap(find.text('4 mb'));
     await tester.pump();
     expect(chosen, 4 * 1024 * 1024);
   });
@@ -275,7 +275,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: Center(child: CalmNotice(text: 'Set both sliders to the same mark.'))),
     ));
-    expect(find.text('Set both sliders to the same mark.'), findsOneWidget);
+    expect(find.text('. set both sliders to the same mark .'), findsOneWidget);
     final fade = find.descendant(of: find.byType(CalmNotice), matching: find.byType(FadeTransition));
     expect(tester.widget<FadeTransition>(fade).opacity.value, 0);
     await tester.pump(const Duration(milliseconds: 480));

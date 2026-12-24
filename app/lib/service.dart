@@ -80,9 +80,9 @@ class LuarTaskHandler extends TaskHandler {
       final root = (await getApplicationSupportDirectory()).path;
       bridge = Bridge.open(root, key);
       bridge.commandSync({'op': 'sync'});
-      FlutterForegroundTask.updateService(notificationText: 'Luar is active', notificationButtons: const [mailboxStopButton]);
+      FlutterForegroundTask.updateService(notificationText: 'luar is active', notificationButtons: const [mailboxStopButton]);
     } catch (_) {
-      FlutterForegroundTask.updateService(notificationText: 'Luar is active', notificationButtons: const [mailboxStopButton]);
+      FlutterForegroundTask.updateService(notificationText: 'luar is active', notificationButtons: const [mailboxStopButton]);
     } finally {
       bridge?.close();
       _checking = false;
@@ -90,7 +90,7 @@ class LuarTaskHandler extends TaskHandler {
   }
 }
 
-const mailboxStopButton = NotificationButton(id: 'stop', text: 'Turn off');
+const mailboxStopButton = NotificationButton(id: 'stop', text: 'turn off');
 
 Future<File> _pauseMarker() async {
   final dir = await getApplicationSupportDirectory();
@@ -159,8 +159,8 @@ void _initTask() {
   FlutterForegroundTask.init(
     androidNotificationOptions: AndroidNotificationOptions(
       channelId: 'luar_active',
-      channelName: 'Luar is active',
-      channelDescription: 'Luar checks the mailbox while the screen is off.',
+      channelName: 'luar is active',
+      channelDescription: 'luar checks the mailbox while the screen is off.',
       onlyAlertOnce: true,
     ),
     iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
@@ -199,8 +199,8 @@ Future<void> _startMailboxService() async {
   const buttons = [mailboxStopButton];
   if (await FlutterForegroundTask.isRunningService) {
     await FlutterForegroundTask.updateService(
-      notificationTitle: 'Luar is active',
-      notificationText: 'Checking the mailbox.',
+      notificationTitle: 'luar is active',
+      notificationText: 'checking the mailbox.',
       notificationButtons: buttons,
     );
     return;
@@ -208,8 +208,8 @@ Future<void> _startMailboxService() async {
   await FlutterForegroundTask.startService(
     serviceId: 710,
     serviceTypes: [ForegroundServiceTypes.remoteMessaging],
-    notificationTitle: 'Luar is active',
-    notificationText: 'Checking the mailbox.',
+    notificationTitle: 'luar is active',
+    notificationText: 'checking the mailbox.',
     notificationButtons: buttons,
     callback: luarServiceCallback,
   );

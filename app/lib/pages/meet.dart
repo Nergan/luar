@@ -137,7 +137,7 @@ class _MeetPageState extends State<MeetPage> {
     });
     if (!mounted) return;
     if (reply['ok'] != true) {
-      setState(() => error = '${reply['error']}');
+      setState(() => error = uiCopy('${reply['error']}'));
       return;
     }
     final summary = Map<String, dynamic>.from(reply['summary'] as Map? ?? {});
@@ -184,7 +184,7 @@ class _MeetPageState extends State<MeetPage> {
     try {
       await _openCameraInner(next);
     } catch (_) {
-      if (mounted) setState(() => error = 'The camera did not start.');
+      if (mounted) setState(() => error = uiCopy('The camera did not start.'));
     }
   }
 
@@ -193,12 +193,12 @@ class _MeetPageState extends State<MeetPage> {
     await _stopCamera();
     final allowed = await Permission.camera.request();
     if (!allowed.isGranted) {
-      setState(() => error = 'Luar needs the camera for this meeting.');
+      setState(() => error = uiCopy('luar needs the camera for this meeting.'));
       return;
     }
     final cameras = await availableCameras();
     if (cameras.isEmpty) {
-      setState(() => error = 'This phone has no camera Luar can use.');
+      setState(() => error = uiCopy('This phone has no camera luar can use.'));
       return;
     }
     final back = cameras.cast<CameraDescription?>().firstWhere(
@@ -246,7 +246,7 @@ class _MeetPageState extends State<MeetPage> {
     try {
       _readPending();
     } catch (_) {
-      if (mounted) setState(() => error = 'The camera frame could not be read.');
+      if (mounted) setState(() => error = uiCopy('The camera frame could not be read.'));
     }
   }
 
@@ -262,7 +262,7 @@ class _MeetPageState extends State<MeetPage> {
     if (!mounted || closing) return;
     if (result.failed) {
       closing = true;
-      final text = result.error.isEmpty ? 'The meeting stopped.' : result.error;
+      final text = uiCopy(result.error.isEmpty ? 'The meeting stopped.' : result.error);
       setState(() {
         if (text.contains('same mark')) {
           notice = text;
@@ -311,7 +311,7 @@ class _MeetPageState extends State<MeetPage> {
     if (!mounted) return;
     if (reply['ok'] != true) {
       closing = false;
-      setState(() => error = '${reply['error']}');
+      setState(() => error = uiCopy('${reply['error']}'));
       return;
     }
     final modules = base64Decode('${reply['modules_b64']}');
@@ -329,7 +329,7 @@ class _MeetPageState extends State<MeetPage> {
     if (!mounted) return;
     if (reply['ok'] != true) {
       closing = false;
-      setState(() => error = '${reply['error']}');
+      setState(() => error = uiCopy('${reply['error']}'));
       return;
     }
     final modules = base64Decode('${reply['modules_b64']}');
@@ -338,13 +338,13 @@ class _MeetPageState extends State<MeetPage> {
       liveWidth = (reply['width'] as num).toInt();
       phase = _Phase.holdKept;
       error = '';
-      matchedName = '${reply['name'] ?? 'In person'}';
+      matchedName = '${reply['name'] ?? 'in person'}';
       matchedConv = '${reply['conv'] ?? widget.conv}';
     });
   }
 
   String matchedConv = '';
-  String matchedName = 'In person';
+  String matchedName = 'in person';
 
   Future<void> _acceptKept(Uint8List bytes) async {
     await _stopCamera();
@@ -352,11 +352,11 @@ class _MeetPageState extends State<MeetPage> {
     if (!mounted) return;
     if (reply['ok'] != true) {
       closing = false;
-      setState(() => error = '${reply['error']}');
+      setState(() => error = uiCopy('${reply['error']}'));
       return;
     }
     widget.session.setMeeting(false);
-    _openChat('${reply['conv']}', '${reply['name'] ?? 'In person'}');
+    _openChat('${reply['conv']}', '${reply['name'] ?? 'in person'}');
   }
 
   Future<void> _stopCamera() async {
@@ -401,13 +401,13 @@ class _MeetPageState extends State<MeetPage> {
     }
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: conv, name: name.isEmpty ? 'In person' : name)),
+      MaterialPageRoute(builder: (_) => ChatPage(session: widget.session, conv: conv, name: name.isEmpty ? 'in person' : name)),
     );
   }
 
   Future<void> _begin(bool show) async {
     if (ceiling < meetingPair) {
-      setState(() => error = 'Free some space. Luar needs at least 256 KB plus a little left over.');
+      setState(() => error = uiCopy('Free some space. luar needs at least 256 kb plus a little left over.'));
       return;
     }
     if (show) {
@@ -427,27 +427,27 @@ class _MeetPageState extends State<MeetPage> {
     }
     final room = ceiling >= meetingPair;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.conv.isEmpty ? 'New chat' : 'Add Luarzinho')),
+      appBar: AppBar(title: Text(uiCopy(widget.conv.isEmpty ? 'New chat' : 'Add luarzinho'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           if (error.isNotEmpty) ...[Text(error), const SizedBox(height: 12)],
           if (room) ...[
-            Text('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.'),
+            Text(uiCopy('${bytesLabel(chosen)} · ${meetingTime(meetingSeconds(chosen))} standing close.')),
             const SizedBox(height: 8),
             PadSlider(value: chosen, maxBytes: ceiling, onChanged: (value) => setState(() => chosen = value)),
             const SizedBox(height: 8),
-            const Text('Both phones must pick the same amount. The first block stops the meeting if they differ.'),
+            Text(uiCopy('Both phones must pick the same amount. The first block stops the meeting if they differ.')),
             const SizedBox(height: 16),
             Row(
               children: [
-                Expanded(child: MeetIcon(icon: Icons.qr_code_2, tooltip: 'Show a code', onPressed: () => _begin(true))),
+                Expanded(child: MeetIcon(icon: Icons.qr_code_2, tooltip: uiCopy('Show a code'), onPressed: () => _begin(true))),
                 const SizedBox(width: 12),
-                Expanded(child: MeetIcon(icon: Icons.photo_camera_outlined, tooltip: 'Scan a code', onPressed: () => _begin(false))),
+                Expanded(child: MeetIcon(icon: Icons.photo_camera_outlined, tooltip: uiCopy('Scan a code'), onPressed: () => _begin(false))),
               ],
             ),
           ] else
-            const Text('Free some space. Luar needs at least 256 KB plus a little left over.'),
+            Text(uiCopy('Free some space. luar needs at least 256 kb plus a little left over.')),
         ],
       ),
     );
@@ -455,8 +455,8 @@ class _MeetPageState extends State<MeetPage> {
 
   Widget _board() {
     final caption = switch (phase) {
-      _Phase.holdCheck => 'Hold this still. When their screen shows a saved mark, scan it. The chat is not written on this phone yet.',
-      _Phase.holdKept => 'This phone has saved the pad. Keep this up until their chat opens.',
+      _Phase.holdCheck => uiCopy('Hold this still. When their screen shows a saved mark, scan it. The chat is not written on this phone yet.'),
+      _Phase.holdKept => uiCopy('This phone has saved the pad. Keep this up until their chat opens.'),
       _ => '',
     };
     final pace = ((800 - holdMs) / (800 - 160)).clamp(0.0, 1.0);
@@ -475,7 +475,7 @@ class _MeetPageState extends State<MeetPage> {
                       width: 240,
                       height: 240,
                       child: liveWidth == 0
-                          ? const Center(child: Text('Drawing the first code…', style: TextStyle(color: lime)))
+                          ? Center(child: Text(uiCopy('Drawing the first code…'), style: const TextStyle(color: lime)))
                           : QrView(modules: liveModules, width: liveWidth),
                     ),
                   ),
@@ -486,7 +486,7 @@ class _MeetPageState extends State<MeetPage> {
                 ],
                 if (phase == _Phase.show) ...[
                   const SizedBox(height: 4),
-                  Text('Each code stays ${(holdMs / 1000).toStringAsFixed(2)} s', style: const TextStyle(color: lime, fontSize: 12)),
+                  Text(uiCopy('Each code stays ${(holdMs / 1000).toStringAsFixed(2)} s'), style: const TextStyle(color: lime, fontSize: 12)),
                   SliderTheme(
                     data: const SliderThemeData(
                       activeTrackColor: lime,
@@ -508,31 +508,31 @@ class _MeetPageState extends State<MeetPage> {
                   ),
                   const Row(
                     children: [
-                      Text('Slower', style: TextStyle(color: lime, fontSize: 12)),
+                      Text('slower', style: TextStyle(color: lime, fontSize: 12)),
                       Spacer(),
-                      Text('Faster', style: TextStyle(color: lime, fontSize: 12)),
+                      Text('faster', style: TextStyle(color: lime, fontSize: 12)),
                     ],
                   ),
                 ],
                 const SizedBox(height: 8),
                 if (phase == _Phase.show && total > 0)
-                  FilledButton(onPressed: () => _openCamera(_Look.check), child: const Text('Scan their check')),
+                  FilledButton(onPressed: () => _openCamera(_Look.check), child: Text(uiCopy('Scan their check'))),
                 if (phase == _Phase.holdCheck)
-                  FilledButton(onPressed: () => _openCamera(_Look.kept), child: const Text('Scan their saved mark')),
+                  FilledButton(onPressed: () => _openCamera(_Look.kept), child: Text(uiCopy('Scan their saved mark'))),
                 if (phase == _Phase.holdKept)
                   FilledButton(
                     onPressed: () {
                       widget.session.setMeeting(false);
                       _openChat(matchedConv, matchedName);
                     },
-                    child: const Text('Open the chat'),
+                    child: Text(uiCopy('Open the chat')),
                   ),
                 if (error.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(error, style: const TextStyle(color: lime)),
                 ],
                 const SizedBox(height: 8),
-                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(uiCopy('Cancel'))),
               ],
             ),
           ),
@@ -570,7 +570,7 @@ class _MeetPageState extends State<MeetPage> {
                   side: const BorderSide(color: lime, width: 2),
                 ),
                 onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
+                child: Text(uiCopy('Cancel')),
               ),
             ),
           ],

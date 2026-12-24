@@ -2,21 +2,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luar/format.dart';
 
 void main() {
-  test('a stock is counted in notes', () {
-    expect(noteUnits(1, 160), 1);
-    expect(noteUnits(160, 160), 1);
-    expect(noteUnits(161, 160), 2);
-    expect(notesLabel(1), '1 note');
-    expect(notesLabel(3), '3 notes');
-    expect(stockLabel({'notes': 4}), '4 notes to send');
+  test('a stock is counted in luarzinho bytes', () {
+    expect(noteUnits(1, 1), 1);
+    expect(noteUnits(160, 1), 160);
+    expect(groupedCount(1000000), '1 000 000');
+    expect(notesLabel(1), '1 luarzinho');
+    expect(notesLabel(13106), '13 106 luarzinho');
+    expect(stockLabel({'notes': 4}), '4 luarzinho');
     expect(stockFill({'left': 50, 'cap': 200}), 0.25);
     expect(stockFill({'left': 0, 'cap': 200}), 0);
   });
 
+  test('system copy is lowercase and keeps inverted marks', () {
+    expect(uiCopy('Delete this chat?'), '¿ delete this chat ?');
+    expect(uiCopy('Settings'), 'settings');
+    expect(uiCopy('Keep the phones near each other. Read the name before you accept.'), 'keep the phones near each other. read the name before you accept.');
+  });
+
   test('byte labels stay readable', () {
-    expect(bytesLabel(96), '96 B');
-    expect(bytesLabel(128 * 1024), '128 KB');
-    expect(bytesLabel(5 * 1024 * 1024), '5 MB');
+    expect(bytesLabel(96), '96 b');
+    expect(bytesLabel(128 * 1024), '128 kb');
+    expect(bytesLabel(5 * 1024 * 1024), '5 mb');
   });
 
   test('custom sizes snap to pairs of blocks', () {
