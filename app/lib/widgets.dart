@@ -762,6 +762,42 @@ class Glide {
   }
 }
 
+/// Enough on the pad screen. It fills when the other phone has already pressed it.
+class EnoughMark extends StatelessWidget {
+  const EnoughMark({super.key, required this.remote, required this.waiting, this.onPressed});
+  final bool remote;
+  final bool waiting;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = uiCopy(waiting ? 'Waiting for enough' : 'Enough');
+    final inkOnLime = remote;
+    return AnimatedContainer(
+      duration: luarQuick,
+      curve: Curves.easeOut,
+      width: 240,
+      height: 48,
+      decoration: BoxDecoration(
+        color: remote ? lime : const Color(0x00000000),
+        borderRadius: luarRadius,
+        border: Border.all(color: remote ? lime : const Color(0x00000000), width: 2),
+      ),
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: inkOnLime ? ink : lime,
+          disabledForegroundColor: inkOnLime ? ink : lime,
+          minimumSize: const Size(240, 48),
+          padding: EdgeInsets.zero,
+          shape: const RoundedRectangleBorder(borderRadius: luarRadius),
+        ),
+        child: Swap(child: Text(label, key: ValueKey(label))),
+      ),
+    );
+  }
+}
+
 class RoundMark extends StatelessWidget {
   const RoundMark({super.key, required this.icon, required this.active, this.onPressed});
   final IconData icon;

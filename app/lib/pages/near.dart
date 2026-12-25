@@ -865,9 +865,10 @@ class _NearPageState extends State<NearPage> {
                         children: [
                           LuarMotion(size: 36, label: uiCopy('Sharing the pad')),
                           const SizedBox(height: 18),
-                          TextButton(
+                          EnoughMark(
+                            remote: remoteEnough,
+                            waiting: localEnough && !remoteEnough,
                             onPressed: localEnough ? null : _tapEnough,
-                            child: Text(uiCopy(localEnough ? (remoteEnough ? 'Enough' : 'Waiting for enough') : 'Enough')),
                           ),
                         ],
                       )

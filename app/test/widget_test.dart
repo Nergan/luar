@@ -404,6 +404,49 @@ void main() {
     expect(find.text('kept'), findsOneWidget);
   });
 
+  testWidgets('enough fills when the other phone has already pressed it', (tester) async {
+    var taps = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: luarTheme(),
+      home: Scaffold(
+        body: Center(
+          child: EnoughMark(remote: false, waiting: false, onPressed: () => taps++),
+        ),
+      ),
+    ));
+    final idle = tester.getSize(find.byType(EnoughMark));
+    expect(find.text('enough'), findsOneWidget);
+    final idleBox = tester.widget<AnimatedContainer>(find.descendant(of: find.byType(EnoughMark), matching: find.byType(AnimatedContainer)));
+    expect((idleBox.decoration as BoxDecoration).color, const Color(0x00000000));
+
+    await tester.pumpWidget(MaterialApp(
+      theme: luarTheme(),
+      home: Scaffold(
+        body: Center(
+          child: EnoughMark(remote: true, waiting: false, onPressed: () => taps++),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(tester.getSize(find.byType(EnoughMark)), idle);
+    final lit = tester.widget<AnimatedContainer>(find.descendant(of: find.byType(EnoughMark), matching: find.byType(AnimatedContainer)));
+    expect((lit.decoration as BoxDecoration).color, lime);
+    await tester.tap(find.text('enough'));
+    expect(taps, 1);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: luarTheme(),
+      home: Scaffold(
+        body: Center(
+          child: EnoughMark(remote: false, waiting: true, onPressed: null),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(find.text('waiting for enough'), findsOneWidget);
+    expect(tester.getSize(find.byType(EnoughMark)), idle);
+  });
+
   testWidgets('a circle on a tall screen stays in the middle', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: SizedBox.expand(
