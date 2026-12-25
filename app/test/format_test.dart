@@ -122,4 +122,12 @@ void main() {
     expect(newerVersion('0.1.0', 'v0.1.0'), isFalse);
     expect(newerVersion('0.2.0', 'v0.1.9'), isFalse);
   });
+
+  test('a circle stays recordable only while the media pad can pay for the shortest clip', () {
+    expect(padCostOf(4), 96);
+    expect(padCostOf(bundleLen(0, [const BundlePartLen(kind: 'circle', nameLen: 0, bytes: circleFloorBytes)])), 524320);
+    expect(circleFitsPad(mediaLeft: 524320, textLen: 0, parts: const []), isTrue);
+    expect(circleFitsPad(mediaLeft: 524319, textLen: 0, parts: const []), isFalse);
+    expect(circleFitsPad(mediaLeft: 524320, textLen: 0, parts: [const BundlePartLen(kind: 'photo', nameLen: 0, bytes: 100000)]), isFalse);
+  });
 }

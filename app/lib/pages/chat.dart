@@ -84,6 +84,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _holdCircle = false;
   bool _circleBusy = false;
   bool _circlePaused = false;
+  bool _circlePausing = false;
   Uint8List? _circleStill;
   bool _frontCamera = true;
   final _circleClips = <String>[];
@@ -296,8 +297,14 @@ class _ChatPageState extends State<ChatPage> {
       _dropOnLeave = nextDrop;
       selected.removeWhere((id) => !messages.any((item) => item['id'] == id));
       if (selected.isEmpty) picking = false;
-      error = '';
-      _syncPadFits();
+      if (!quiet) error = '';
+      if (_text.text.isEmpty && attachments.isEmpty) {
+        cost = null;
+        quoteOk = false;
+        padFits = false;
+      } else {
+        _syncPadFits();
+      }
     });
     final jump = _around;
     if (jump != null && jump.isNotEmpty) {
@@ -435,6 +442,37 @@ class _ChatPageState extends State<ChatPage> {
     return true;
   }
 
+  int get _mediaLeft => (balance['media_left'] as num?)?.toInt() ?? (balance['left'] as num?)?.toInt() ?? 0;
+
+  List<BundlePartLen> _draftParts() {
+    return attachments.map((shot) => BundlePartLen(kind: shot.kind, nameLen: utf8.encode(shot.name).length, bytes: shot.bytes.length)).toList();
+  }
+
+  bool _circleFitsNow() {
+    return circleFitsPad(
+      mediaLeft: _mediaLeft,
+      textLen: utf8.encode(_text.text).length,
+      parts: _draftParts(),
+    );
+  }
+
+  bool _circleGuessFits() {
+    final guess = circleFloorBytes + (recordSecs < 1 ? 1 : recordSecs) * 220000;
+    final len = bundleLen(utf8.encode(_text.text).length, [..._draftParts(), BundlePartLen(kind: 'circle', nameLen: 0, bytes: guess)]);
+    return _mediaLeft >= padCostOf(len);
+  }
+
+  Future<String> _keepClip(String path) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final dest = '${dir.path}/circle-keep-${DateTime.now().millisecondsSinceEpoch}.mp4';
+      await File(path).copy(dest);
+      return dest;
+    } catch (_) {
+      return path;
+    }
+  }
+
   Future<void> _attachMenu() async {
     if (!_canAttach()) return;
     final choice = await showModalBottomSheet<String>(
@@ -449,7 +487,12 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(leading: const Icon(Icons.insert_drive_file_outlined, color: lime), title: Text(uiCopy('File')), onTap: () => Navigator.pop(context, 'file')),
             ListTile(leading: const Icon(Icons.audiotrack, color: lime), title: Text(uiCopy('Audio')), onTap: () => Navigator.pop(context, 'audio')),
             ListTile(leading: const Icon(Icons.mic_none, color: lime), title: Text(uiCopy('Voice')), onTap: () => Navigator.pop(context, 'voice')),
-            ListTile(leading: const Icon(Icons.radio_button_checked, color: lime), title: Text(uiCopy('Circle')), onTap: () => Navigator.pop(context, 'circle')),
+            ListTile(
+              enabled: _circleFitsNow(),
+              leading: Icon(Icons.radio_button_checked, color: _circleFitsNow() ? lime : lime.withValues(alpha: 0.35)),
+              title: Text(uiCopy('Circle'), style: TextStyle(color: _circleFitsNow() ? lime : lime.withValues(alpha: 0.35))),
+              onTap: _circleFitsNow() ? () => Navigator.pop(context, 'circle') : null,
+            ),
           ],
         ),
       ),
@@ -767,6 +810,10 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _startCircle() async {
     if (!_canAttach() || recordingVoice || recordingCircle || _circleBusy) return;
+    if (!_circleFitsNow()) {
+      if (mounted) setState(() => error = uiCopy('This chat does not have enough pad left for a circle.'));
+      return;
+    }
     _circleBusy = true;
     _holdCircle = true;
     _circleClips.clear();
@@ -828,37 +875,44 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _guardRecord({required bool voice}) async {
-    final left = (balance['media_left'] as num?)?.toInt() ?? (balance['left'] as num?)?.toInt() ?? 0;
-    final guess = voice ? 12000 + recordSecs * 5000 : 40000 + recordSecs * 220000;
-    if (left > 0 && guess < left) return;
-    if (voice) {
-      await _stopVoice();
-      if (mounted) setState(() => error = uiCopy('This chat does not have enough pad left for a longer recording.'));
+    if (!voice) {
+      if (_mediaLeft > 0 && _circleGuessFits()) return;
+      await _pauseCircle();
       return;
     }
-    await _pauseCircle();
+    final left = (balance['media_left'] as num?)?.toInt() ?? (balance['left'] as num?)?.toInt() ?? 0;
+    final guess = 12000 + recordSecs * 5000;
+    if (left > 0 && guess < left) return;
+    await _stopVoice();
+    if (mounted) setState(() => error = uiCopy('This chat does not have enough pad left for a longer recording.'));
   }
 
   Future<void> _pauseCircle() async {
-    if (!recordingCircle || _circlePaused) return;
+    if (!recordingCircle || _circlePaused || _circlePausing) return;
+    _circlePausing = true;
     _recordTick?.cancel();
-    final controller = _circleCam;
-    if (controller != null && controller.value.isRecordingVideo) {
-      try {
-        final clip = await controller.stopVideoRecording();
-        _circleClips.add(clip.path);
-        _circleStill = await lastFrame(clip.path) ?? await VideoCompressor.getThumbnail(clip.path, maxSide: 512);
-      } catch (_) {
+    try {
+      final controller = _circleCam;
+      if (controller != null && controller.value.isRecordingVideo) {
         try {
-          await controller.pauseVideoRecording();
-        } catch (_) {}
+          final clip = await controller.stopVideoRecording();
+          final kept = await _keepClip(clip.path);
+          _circleClips.add(kept);
+          _circleStill = await lastFrame(kept) ?? await VideoCompressor.getThumbnail(kept, maxSide: 512);
+        } catch (_) {
+          try {
+            await controller.pauseVideoRecording();
+          } catch (_) {}
+        }
       }
-    }
-    if (mounted) {
-      setState(() {
-        _circlePaused = true;
-        error = uiCopy('This chat does not have enough pad left for a longer recording.');
-      });
+      if (mounted) {
+        setState(() {
+          _circlePaused = true;
+          error = uiCopy('This chat does not have enough pad left for a longer recording.');
+        });
+      }
+    } finally {
+      _circlePausing = false;
     }
   }
 
@@ -871,9 +925,10 @@ class _ChatPageState extends State<ChatPage> {
       try {
         clip = await controller.stopVideoRecording();
       } catch (_) {}
+      final kept = clip == null ? null : await _keepClip(clip.path);
       await controller.dispose();
       _circleCam = null;
-      if (clip != null) _circleClips.add(clip.path);
+      if (kept != null) _circleClips.add(kept);
       _frontCamera = !_frontCamera;
       final lens = await _circleLens();
       if (lens == null || !mounted) return;
@@ -897,6 +952,9 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _stopCircle({bool keep = true}) async {
     _holdCircle = false;
+    while (_circlePausing) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     if (!recordingCircle && _circleCam == null) {
       _circleBusy = false;
       return;
@@ -910,10 +968,12 @@ class _ChatPageState extends State<ChatPage> {
       _circleStill = null;
     });
     XFile? clip;
+    String? kept;
     if (controller != null) {
       try {
         if (controller.value.isRecordingVideo) clip = await controller.stopVideoRecording();
       } catch (_) {}
+      if (clip != null) kept = await _keepClip(clip.path);
       await controller.dispose();
     }
     _circleCam = null;
@@ -922,7 +982,7 @@ class _ChatPageState extends State<ChatPage> {
       _circleClips.clear();
       return;
     }
-    if (clip != null) _circleClips.add(clip.path);
+    if (kept != null) _circleClips.add(kept);
     if (_circleClips.isEmpty) {
       if (mounted) setState(() => error = uiCopy('That circle was not saved. Try again.'));
       return;

@@ -374,6 +374,31 @@ bool draftFitsPad({required int cost, required int left, required int mediaLeft,
   return cost >= 0 && pool >= cost;
 }
 
+/// Same pad bucket the core uses: 32, then the next power of two.
+int padBucket(int len) {
+  var size = 32;
+  while (size < len) {
+    size *= 2;
+    if (size > 8 * 1024 * 1024) return len < 32 ? 32 : len;
+  }
+  return size;
+}
+
+/// Pad bytes a body spends, including the 32-byte tag and plaintext header.
+int padCostOf(int bodyLen) {
+  const plainHead = 29;
+  return 32 + padBucket(plainHead + (bodyLen < 0 ? 0 : bodyLen));
+}
+
+/// Shortest circle this phone still keeps after compression, in bytes.
+const circleFloorBytes = 435000;
+
+/// True when the media pad can still pay for one more shortest circle.
+bool circleFitsPad({required int mediaLeft, required int textLen, required List<BundlePartLen> parts}) {
+  final len = bundleLen(textLen, [...parts, const BundlePartLen(kind: 'circle', nameLen: 0, bytes: circleFloorBytes)]);
+  return mediaLeft >= padCostOf(len);
+}
+
 /// Where a pad amount sits on the meeting ring, including the pad already held.
 double dialFraction({required int floor, required int size, required int maxBytes}) {
   final ceiling = floor + maxBytes;
