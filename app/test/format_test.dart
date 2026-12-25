@@ -76,6 +76,10 @@ void main() {
     expect(padFillFraction(have: floor, goal: floor + size), closeTo(floor / (floor + size), 0.0001));
     expect(padFillFraction(have: 0, goal: size), 0);
     expect(padFillFraction(have: size, goal: size), 1);
+    expect(padAcrossBytes(stream: 0, header: 80, size: size), 0);
+    expect(padAcrossBytes(stream: 80, header: 80, size: size), 0);
+    expect(padAcrossBytes(stream: 80 + 256 * 1024, header: 80, size: size), 256 * 1024);
+    expect(padAcrossBytes(stream: 80 + size, header: 80, size: size), size);
   });
 
   test('a draft stays sendable only while the quoted cost fits the pad', () {

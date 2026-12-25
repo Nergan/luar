@@ -482,7 +482,6 @@ class _NearPageState extends State<NearPage> {
         span = (step['span'] as num?)?.toInt() ?? span;
         generated = (step['generated'] as num?)?.toInt() ?? generated;
         headerLen = (step['header'] as num?)?.toInt() ?? headerLen;
-        ready = generated;
         _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt(), handing: data.isNotEmpty);
         if (await _maybeCut()) {
           cut = true;
@@ -552,12 +551,16 @@ class _NearPageState extends State<NearPage> {
     return mounted && phase == _Phase.generating;
   }
 
-  void _aimShared({int? filled, int? total, bool handing = false}) {
-    if (role == 0) {
-      ready = generated < 0 ? 0 : (generated > agree.size ? agree.size : generated);
-    } else if (filled != null) {
-      ready = filled < 0 ? 0 : (filled > agree.size ? agree.size : filled);
+  int _acrossReady({int? filled}) {
+    if (saved) return agree.size;
+    if (role == 1 && filled != null) {
+      return filled < 0 ? 0 : (filled > agree.size ? agree.size : filled);
     }
+    return padAcrossBytes(stream: gotStream, header: headerLen, size: agree.size);
+  }
+
+  void _aimShared({int? filled, int? total, bool handing = false}) {
+    ready = _acrossReady(filled: filled);
     if (role == 0 && !handing && localHash == null && (filled ?? 0) < (total ?? 0)) {
       final span = total ?? 0;
       _showMeter(span <= 0 ? 0 : ((filled ?? 0) / span).clamp(0.0, 1.0));
@@ -782,7 +785,7 @@ class _NearPageState extends State<NearPage> {
     }
     agree = NearAgree(size: kept, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
     generated = (cut['generated'] as num?)?.toInt() ?? kept;
-    ready = generated;
+    ready = 0;
     span = (cut['span'] as num?)?.toInt() ?? span;
     headerLen = (cut['header'] as num?)?.toInt() ?? headerLen;
     final frame = keptFrame(kept);

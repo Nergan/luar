@@ -343,6 +343,15 @@ int padGoalBytes({required int floor, required int size}) {
   return (floor < 0 ? 0 : floor) + (size < 0 ? 0 : size);
 }
 
+/// Pad bytes already across the Bluetooth link, without the meeting header.
+int padAcrossBytes({required int stream, required int header, required int size}) {
+  final cap = size < 0 ? 0 : size;
+  final head = header < 0 ? 0 : header;
+  final into = stream > head ? stream - head : 0;
+  if (into > cap) return cap;
+  return into;
+}
+
 /// How far the meeting ring has filled toward the agreed pad.
 double padFillFraction({required int have, required int goal}) {
   if (goal <= 0) return 0;
