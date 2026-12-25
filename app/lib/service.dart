@@ -108,7 +108,7 @@ Future<bool> workerUp(Session session) async {
     final raw = reply['url'];
     if (raw is! String || !raw.startsWith('https://')) return false;
     final base = raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
-    final response = await http.get(Uri.parse('$base/v1/health')).timeout(const Duration(seconds: 4));
+    final response = await http.get(Uri.parse('$base/v1/health')).timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) return false;
     final body = jsonDecode(response.body);
     return body is Map && body['ok'] == true;

@@ -251,7 +251,8 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
     store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0),
     store.receiptsFresh(id),
   ]);
-  const seenAt = theirs.seenAt;
+  const latest = await store.loadBoxes([inbox]);
+  const seenAt = latest.find((box) => box.id === inbox)?.seenAt ?? theirs.seenAt;
   const age = Date.now() - seenAt;
 
   return json({

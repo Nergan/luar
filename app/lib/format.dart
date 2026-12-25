@@ -360,6 +360,14 @@ double padFillFraction({required int have, required int goal}) {
   return have / goal;
 }
 
+/// The mailbox dot stays lit through a short gap after a recent answer.
+bool linkLooksUp({required bool up, required DateTime? seen, required DateTime now}) {
+  if (up) return true;
+  final last = seen;
+  if (last == null) return false;
+  return now.difference(last) < const Duration(seconds: 60);
+}
+
 /// True when a quoted send still fits the pad this phone can spend.
 bool draftFitsPad({required int cost, required int left, required int mediaLeft, required bool media}) {
   final pool = media ? mediaLeft : left;

@@ -296,6 +296,7 @@ test("one poll puts, reads, and acks across the two mailboxes", async () => {
   assert.equal(got.body.envelopes[0].wire, wire);
   assert.equal(got.body.saw, 40);
   assert.equal(got.body.fresh, true);
+  assert.equal(got.body.seen_at > 0, true);
 
   const acked = await call(
     store,

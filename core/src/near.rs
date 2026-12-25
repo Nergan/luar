@@ -82,8 +82,9 @@ impl NearMeet {
     }
 
     /// Keep a shorter pad that both phones already agreed to stop at.
-    /// The kept length is a whole number of 256 KB pairs, and the random
-    /// prefix stays. Transfer starts again from the new header.
+    /// The kept random prefix stays as it is. Only the header is rebuilt,
+    /// because it names the new length. Pad bytes the receiver already holds
+    /// stay covered, so they do not have to cross the link again.
     pub fn cut_to(&mut self, size: usize) -> Result<(), String> {
         let size = crate::ceremony::normalize_size(size as u32)? as usize;
         if size > self.pad.len() {
@@ -92,19 +93,42 @@ impl NearMeet {
         if self.role == 0 && self.generated < size {
             return Err("That much of the pad is not ready yet.".into());
         }
+        let head = self.header_len();
         if size < self.pad.len() {
             self.pad[size..].zeroize();
             self.pad.truncate(size);
         }
         self.generated = size;
+        if self.role == 1 {
+            self.keep_pad_coverage(head, size);
+        } else {
+            self.got.clear();
+        }
         self.header.zeroize();
         self.header.clear();
         self.cursor = 0;
-        self.got.clear();
         if self.role == 0 {
             self.produce()?;
         }
         Ok(())
+    }
+
+    /// Pad bytes already held, not counting the meeting header.
+    pub fn held_pad(&self) -> usize {
+        let head = self.header_len();
+        if self.role == 0 {
+            return self.cursor.saturating_sub(head).min(self.pad.len());
+        }
+        let mut at = head;
+        for &(start, end) in &self.got {
+            if start > at {
+                break;
+            }
+            if end > at {
+                at = end;
+            }
+        }
+        at.saturating_sub(head).min(self.pad.len())
     }
 
     /// Pad bytes already generated, or already handed across, out of the pad length.
@@ -236,10 +260,13 @@ impl NearMeet {
 
     fn copy_range(&self, start: usize, end: usize) -> Vec<u8> {
         let mut out = vec![0u8; end - start];
-        let head = self.header.len();
+        let head = self.header_len();
         if start < head {
             let n = (end.min(head) - start).min(out.len());
-            out[..n].copy_from_slice(&self.header[start..start + n]);
+            let have = self.header.len().saturating_sub(start).min(n);
+            if have > 0 {
+                out[..have].copy_from_slice(&self.header[start..start + have]);
+            }
         }
         if end > head {
             let from = start.max(head);
@@ -275,8 +302,27 @@ impl NearMeet {
         }
     }
 
+    fn keep_pad_coverage(&mut self, head: usize, size: usize) {
+        let end_pad = head + size;
+        let kept: Vec<(usize, usize)> = self
+            .got
+            .iter()
+            .filter_map(|&(start, end)| {
+                let from = start.max(head);
+                let to = end.min(end_pad);
+                if from < to { Some((from, to)) } else { None }
+            })
+            .collect();
+        self.got = kept;
+        self.merge_ranges();
+    }
+
     fn cover(&mut self, start: usize, end: usize) {
         self.got.push((start, end));
+        self.merge_ranges();
+    }
+
+    fn merge_ranges(&mut self) {
         self.got.sort_unstable();
         let mut merged = Vec::new();
         for (start, end) in self.got.drain(..) {
@@ -488,5 +534,52 @@ mod tests {
         assert_eq!(left.hash().unwrap(), right.hash().unwrap());
         let Produced::New(a) = left.commit().unwrap() else { panic!("new"); };
         assert_eq!(a.role_shower_pad.len(), 256 * 1024);
+    }
+
+    #[test]
+    fn enough_keeps_pad_bytes_the_other_phone_already_holds() {
+        let sensor = [9u8; 32];
+        let mut left = NearMeet::open(512 * 1024, 0, &sensor, [0u8; 16], "Bea", "Ada", 0).unwrap();
+        let mut right = NearMeet::open(512 * 1024, 1, &sensor, [0u8; 16], "Ada", "Bea", 0).unwrap();
+        loop {
+            let (offset, bytes, done) = left.pull().unwrap();
+            if bytes.is_empty() {
+                continue;
+            }
+            right.push(offset, &bytes).unwrap();
+            if right.held_pad() >= 256 * 1024 || done {
+                break;
+            }
+        }
+        assert!(right.held_pad() >= 256 * 1024);
+        let prefix = left.pad[..256 * 1024].to_vec();
+        assert_eq!(right.pad[..256 * 1024], prefix);
+        left.cut_to(256 * 1024).unwrap();
+        right.cut_to(256 * 1024).unwrap();
+        assert_eq!(left.pad, prefix);
+        assert_eq!(right.pad, prefix);
+        assert_eq!(right.held_pad(), 256 * 1024);
+        let head = left.header_bytes();
+        let mut sent = 0usize;
+        loop {
+            let (_offset, bytes, done) = left.pull().unwrap();
+            assert!(!done || bytes.is_empty());
+            if bytes.is_empty() {
+                break;
+            }
+            sent += bytes.len();
+            right.push(_offset, &bytes).unwrap();
+            if right.prefix() >= head {
+                break;
+            }
+            assert!(sent <= CHUNK, "the new header should arrive in the first piece");
+        }
+        assert_eq!(right.held_pad(), 256 * 1024);
+        assert_eq!(right.prefix(), head + 256 * 1024);
+        left.rewind(right.prefix()).unwrap();
+        let (_offset, bytes, done) = left.pull().unwrap();
+        assert!(bytes.is_empty() && done);
+        assert!(sent < 256 * 1024, "the kept pad must not cross the link again");
+        assert_eq!(left.hash().unwrap(), right.hash().unwrap());
     }
 }

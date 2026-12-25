@@ -1011,7 +1011,7 @@ fn meet_cut(inner: &mut Inner, request: &Value) -> Result<Value, String> {
     let size = request.get("size").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     meet.cut_to(size)?;
     let (filled, total) = meet.meter();
-    Ok(json!({"ok": true, "filled": filled, "total": total, "generated": meet.generated(), "span": meet.span(), "header": meet.header_bytes()}))
+    Ok(json!({"ok": true, "filled": filled, "total": total, "held": meet.held_pad(), "generated": meet.generated(), "span": meet.span(), "header": meet.header_bytes()}))
 }
 
 fn meet_push(inner: &mut Inner, request: &Value) -> Result<Value, String> {

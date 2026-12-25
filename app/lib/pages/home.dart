@@ -36,6 +36,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool installing = false;
   String error = '';
   bool online = false;
+  DateTime? _mailboxSeen;
   bool searching = false;
   final _searchFocus = FocusNode();
   Timer? _link;
@@ -126,7 +127,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _probing = true;
     try {
       final up = await workerUp(widget.session);
-      if (mounted) setState(() => online = up);
+      final now = DateTime.now();
+      if (up) _mailboxSeen = now;
+      if (mounted) setState(() => online = linkLooksUp(up: up, seen: _mailboxSeen, now: now));
     } finally {
       _probing = false;
     }

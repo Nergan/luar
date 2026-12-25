@@ -88,6 +88,7 @@ class _NearPageState extends State<NearPage> {
   int padEpoch = 0;
   int generated = 0;
   int ready = 0;
+  int carried = 0;
   int headerLen = 0;
 
   @override
@@ -255,14 +256,12 @@ class _NearPageState extends State<NearPage> {
       case PadAck(:final got, :final epoch):
         if (epoch != padEpoch) return;
         if (role == 0 && holdPump) {
-          if (got == 0) {
-            holdPump = false;
-            cutting = false;
-            gotStream = 0;
-            sentStream = 0;
-            debugPrint('luar enough resume epoch=$padEpoch');
-            if (!sending) unawaited(_pump());
-          }
+          holdPump = false;
+          cutting = false;
+          gotStream = got;
+          sentStream = 0;
+          debugPrint('luar enough resume epoch=$padEpoch got=$got');
+          if (!sending) unawaited(_pump());
           return;
         }
         gotStream = got;
@@ -417,6 +416,7 @@ class _NearPageState extends State<NearPage> {
         meter = 0;
         generated = 0;
         ready = 0;
+        carried = 0;
       }
     });
     if (step.out == NearOut.unlock) {
@@ -465,6 +465,8 @@ class _NearPageState extends State<NearPage> {
     try {
       while (mounted && phase == _Phase.generating) {
         if (holdPump) return;
+        await _followAck();
+        if (!mounted || phase != _Phase.generating || holdPump) return;
         if (!await _waitForPadWindow()) return;
         if (await _maybeCut()) {
           cut = true;
@@ -551,12 +553,21 @@ class _NearPageState extends State<NearPage> {
     return mounted && phase == _Phase.generating;
   }
 
+  Future<void> _followAck() async {
+    if (role != 0 || gotStream <= sentStream) return;
+    final reply = await widget.session.command({'op': 'meet_rewind', 'offset': gotStream});
+    if (!mounted || reply['ok'] != true) return;
+    sentStream = gotStream;
+  }
+
   int _acrossReady({int? filled}) {
     if (saved) return agree.size;
-    if (role == 1 && filled != null) {
-      return filled < 0 ? 0 : (filled > agree.size ? agree.size : filled);
-    }
-    return padAcrossBytes(stream: gotStream, header: headerLen, size: agree.size);
+    var live = role == 1 && filled != null
+        ? (filled < 0 ? 0 : filled)
+        : padAcrossBytes(stream: gotStream, header: headerLen, size: agree.size);
+    if (live < carried) live = carried;
+    if (live > agree.size) live = agree.size;
+    return live;
   }
 
   void _aimShared({int? filled, int? total, bool handing = false}) {
@@ -646,7 +657,6 @@ class _NearPageState extends State<NearPage> {
     }
     gotStream = (step['got'] as num?)?.toInt() ?? gotStream;
     span = (step['span'] as num?)?.toInt() ?? span;
-    ready = (step['filled'] as num?)?.toInt() ?? ready;
     _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt());
     final now = DateTime.now();
     if (step['done'] == true || now.difference(_ackAt).inMilliseconds >= 40) {
@@ -785,7 +795,9 @@ class _NearPageState extends State<NearPage> {
     }
     agree = NearAgree(size: kept, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
     generated = (cut['generated'] as num?)?.toInt() ?? kept;
-    ready = 0;
+    final already = padAcrossBytes(stream: gotStream, header: headerLen, size: kept);
+    carried = already;
+    ready = already;
     span = (cut['span'] as num?)?.toInt() ?? span;
     headerLen = (cut['header'] as num?)?.toInt() ?? headerLen;
     final frame = keptFrame(kept);
@@ -827,7 +839,9 @@ class _NearPageState extends State<NearPage> {
     }
     agree = NearAgree(size: bytes, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
     generated = (cut['generated'] as num?)?.toInt() ?? bytes;
-    ready = (cut['filled'] as num?)?.toInt() ?? 0;
+    final held = (cut['held'] as num?)?.toInt() ?? 0;
+    carried = held < 0 ? 0 : (held > bytes ? bytes : held);
+    ready = carried;
     span = (cut['span'] as num?)?.toInt() ?? span;
     headerLen = (cut['header'] as num?)?.toInt() ?? headerLen;
     gotStream = 0;

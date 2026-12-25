@@ -82,6 +82,15 @@ void main() {
     expect(padAcrossBytes(stream: 80 + size, header: 80, size: size), size);
   });
 
+  test('the mailbox dot stays lit through one missed check', () {
+    final now = DateTime(2026, 12, 25, 13, 52);
+    expect(linkLooksUp(up: true, seen: null, now: now), isTrue);
+    expect(linkLooksUp(up: false, seen: null, now: now), isFalse);
+    expect(linkLooksUp(up: false, seen: now.subtract(const Duration(seconds: 5)), now: now), isTrue);
+    expect(linkLooksUp(up: false, seen: now.subtract(const Duration(seconds: 21)), now: now), isTrue);
+    expect(linkLooksUp(up: false, seen: now.subtract(const Duration(seconds: 61)), now: now), isFalse);
+  });
+
   test('a draft stays sendable only while the quoted cost fits the pad', () {
     expect(draftFitsPad(cost: 90, left: 90, mediaLeft: 10, media: false), isTrue);
     expect(draftFitsPad(cost: 91, left: 90, mediaLeft: 200, media: false), isFalse);

@@ -237,9 +237,7 @@ fn poll_once(
     let gone = parsed.get("gone").and_then(|v| v.as_bool()).unwrap_or(false);
     let fresh = parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
     let seen_at = parsed.get("seen_at").and_then(|v| v.as_u64()).unwrap_or(0);
-    let now = now_ms();
-    let age = now.saturating_sub(seen_at);
-    let online = seen_at > 0 && now + 5_000 >= seen_at && age <= 50_000;
+    let online = peer_is_here(seen_at, now_ms());
     Ok(PollPage { puts, acked, envelopes, receipts, saw, saw_posted, gone, fresh, online })
 }
 
@@ -564,14 +562,18 @@ fn presence_of(agent: &ureq::Agent, server: &str, mailbox: &[u8; 16], token: &[u
             let parsed: Value = response.into_json().map_err(|err| err.to_string())?;
             let fresh = parsed.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
             let seen_at = parsed.get("seen_at").and_then(|v| v.as_u64()).unwrap_or(0);
-            let now = now_ms();
-            let age = now.saturating_sub(seen_at);
-            let online = seen_at > 0 && now + 5_000 >= seen_at && age <= 50_000;
-            Ok((fresh, online))
+            Ok((fresh, peer_is_here(seen_at, now_ms())))
         }
         Err(ureq::Error::Status(404, _)) => Ok((false, false)),
         Err(err) => Err(http_err(err)),
     }
+}
+
+/// The other phone counts as here when it touched its mailbox within the last
+/// 90 seconds. A background check is 20 seconds apart, so one slow or missed
+/// check does not paint the dot empty.
+pub fn peer_is_here(seen_at: u64, now: u64) -> bool {
+    seen_at > 0 && now.saturating_add(5_000) >= seen_at && now.saturating_sub(seen_at) <= 90_000
 }
 
 fn now_ms() -> u64 {
@@ -792,6 +794,21 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         i += 4;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::peer_is_here;
+
+    #[test]
+    fn a_recent_mailbox_touch_counts_as_here() {
+        let now = 1_000_000;
+        assert!(peer_is_here(now - 20_000, now));
+        assert!(peer_is_here(now - 90_000, now));
+        assert!(!peer_is_here(now - 90_001, now));
+        assert!(!peer_is_here(0, now));
+        assert!(!peer_is_here(now + 6_000, now));
+    }
 }
 
 pub fn agent() -> ureq::Agent {
