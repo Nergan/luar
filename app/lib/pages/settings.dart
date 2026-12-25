@@ -98,7 +98,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           const SizedBox(height: 24),
           const Divider(color: lime, thickness: 2),
           const SizedBox(height: 12),
-          Text(uiCopy('luar does not use the microphone. The pad is mixed from the camera, the motion sensor, and the phone’s random generator.')),
+          Text(uiCopy('Voice messages and circles use the microphone. The pad is mixed from the camera, the motion sensor, and the phone’s random generator.')),
         ],
       ),
     );
