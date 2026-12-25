@@ -96,7 +96,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _resumed = false;
       session.background();
     } else if (state == AppLifecycleState.resumed) {

@@ -3,7 +3,7 @@ import { hashesEqual, ipKey, tokenHash } from "./pow.ts";
 
 export const QUOTA = 50 * 1024 * 1024;
 export const MAX_WIRE = 4 * 1024 * 1024;
-const CHUNK = 400_000;
+export const CHUNK = 400_000;
 export const RELAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const LEGACY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -143,8 +143,10 @@ export class MemoryStore implements Store {
     const box = this.boxes.get(mailbox);
     if (!box) return [];
     this.reap(box);
+    void after;
+    // Live rows stay listed until ack. A cursor that already passed a seq
+    // still sees that envelope, so a skipped note can be accepted.
     return [...box.rows.entries()]
-      .filter(([seq]) => seq > after)
       .sort((a, b) => a[0] - b[0])
       .slice(0, 20)
       .map(([seq, row]) => ({ seq, wire: row.wire, sizeClass: row.sizeClass }));
@@ -394,14 +396,10 @@ export class MongoStore implements Store {
   }
 
   private async db() {
-    // A frozen isolate keeps the client object and a dead socket. The next
-    // command then stalls. Drop it once this store has been idle, and open
-    // one live connection for the rest of the poll.
-    if (this.client && Date.now() - this.touched > 1000) {
-      await this.client.close().catch(() => undefined);
-      this.client = null;
-      this.ready = null;
-    }
+    // Keep the socket while the isolate is warm. Closing it after one idle
+    // second made every poll open Mongo again, and that wait sat on the phone.
+    // A frozen isolate leaves a dead socket; the next command fails and the
+    // caller drops this store so the following poll opens a live connection.
     if (!this.client) {
       const user = this.env.MONGO_USER ?? "";
       const pass = this.env.MONGO_PASS ?? "";
@@ -516,7 +514,10 @@ export class MongoStore implements Store {
     const digest = digestOf(wire);
     const envelopes = db.collection<EnvelopeDoc>("envelopes");
     const prior = await envelopes.findOne({ mailboxId: mailbox, digest });
-    if (prior && (prior.expiresAt?.getTime() ?? 0) > Date.now()) return prior.seq as number;
+    if (prior && (prior.expiresAt?.getTime() ?? 0) > Date.now()) {
+      await this.finishChunks(db, mailbox, prior.seq as number, wire, (prior.chunkCount as number) ?? 0, prior.expiresAt ?? new Date(Date.now() + RELAY_TTL_MS));
+      return prior.seq as number;
+    }
     if (prior) {
       await envelopes.deleteOne({ mailboxId: mailbox, seq: prior.seq });
       await db.collection<ChunkDoc>("chunks").deleteMany({ mailboxId: mailbox, seq: prior.seq });
@@ -530,8 +531,10 @@ export class MongoStore implements Store {
     const seq = (counter?.seq as number) ?? 1;
     const ttl = ttlMs === RELAY_TTL_MS ? RELAY_TTL_MS : LEGACY_TTL_MS;
     const expiresAt = new Date(Date.now() + ttl);
-    const chunkCount = wire.length > CHUNK ? Math.ceil(wire.length / CHUNK) : 0;
+    const chunkCount = chunkCountOf(wire.length);
     try {
+      // Chunks land first. A list that sees the envelope can then read a full wire.
+      if (chunkCount > 0) await this.finishChunks(db, mailbox, seq, wire, chunkCount, expiresAt);
       await envelopes.insertOne({
         mailboxId: mailbox,
         seq,
@@ -543,25 +546,39 @@ export class MongoStore implements Store {
         expiresAt,
       });
     } catch {
+      await db.collection<ChunkDoc>("chunks").deleteMany({ mailboxId: mailbox, seq });
       await db.collection<MailboxDoc>("mailboxes").updateOne({ _id: mailbox }, { $inc: { used: -sizeClass } });
       const winner = await envelopes.findOne({ mailboxId: mailbox, digest });
       if (winner) return winner.seq as number;
       throw new Error("envelope insert failed");
     }
-    if (chunkCount > 0) {
-      const chunks = [];
-      for (let i = 0; i < chunkCount; i += 1) {
-        chunks.push({
-          mailboxId: mailbox,
-          seq,
-          i,
-          data: new Binary(wire.subarray(i * CHUNK, Math.min(wire.length, (i + 1) * CHUNK))),
-          expiresAt,
-        });
-      }
-      await db.collection<ChunkDoc>("chunks").insertMany(chunks);
-    }
     return seq;
+  }
+
+  private async finishChunks(
+    db: ReturnType<MongoClient["db"]>,
+    mailbox: string,
+    seq: number,
+    wire: Uint8Array,
+    chunkCount: number,
+    expiresAt: Date,
+  ): Promise<void> {
+    if (chunkCount <= 0) return;
+    const chunks = db.collection<ChunkDoc>("chunks");
+    const have = await chunks.find({ mailboxId: mailbox, seq }).project({ i: 1 }).toArray();
+    const seen = new Set(have.map((row) => row.i as number));
+    const missing = [];
+    for (let i = 0; i < chunkCount; i += 1) {
+      if (seen.has(i)) continue;
+      missing.push({
+        mailboxId: mailbox,
+        seq,
+        i,
+        data: new Binary(wire.subarray(i * CHUNK, Math.min(wire.length, (i + 1) * CHUNK))),
+        expiresAt,
+      });
+    }
+    if (missing.length > 0) await chunks.insertMany(missing);
   }
 
   private async reserve(db: ReturnType<MongoClient["db"]>, mailbox: string, sizeClass: number): Promise<boolean> {
@@ -583,7 +600,10 @@ export class MongoStore implements Store {
 
   async listFresh(mailbox: string, after: number): Promise<EnvelopeRow[]> {
     const db = await this.db();
-    const rows = await db.collection<EnvelopeDoc>("envelopes").find({ mailboxId: mailbox, seq: { $gt: after }, expiresAt: { $gt: new Date() } }).sort({ seq: 1 }).limit(20).toArray();
+    void after;
+    // Live rows stay listed until ack. A cursor that already passed a seq
+    // still sees that envelope, so a skipped note can be accepted.
+    const rows = await db.collection<EnvelopeDoc>("envelopes").find({ mailboxId: mailbox, expiresAt: { $gt: new Date() } }).sort({ seq: 1 }).limit(20).toArray();
     return this.wires(db, mailbox, rows);
   }
 
@@ -597,20 +617,20 @@ export class MongoStore implements Store {
   private async wires(db: ReturnType<MongoClient["db"]>, mailbox: string, rows: EnvelopeDoc[]): Promise<EnvelopeRow[]> {
     const out: EnvelopeRow[] = [];
     for (const row of rows) {
-      let wire: Uint8Array;
+      let wire: Uint8Array | null;
       if ((row.chunkCount as number) > 0) {
         const chunks = await db.collection<ChunkDoc>("chunks").find({ mailboxId: mailbox, seq: row.seq }).sort({ i: 1 }).toArray();
-        const parts = chunks.map((chunk) => bytesOf(chunk.data));
-        const total = parts.reduce((sum, part) => sum + part.length, 0);
-        wire = new Uint8Array(total);
-        let offset = 0;
-        for (const part of parts) {
-          wire.set(part, offset);
-          offset += part.length;
-        }
+        wire = assembleChunks(
+          row.chunkCount as number,
+          chunks.map((chunk) => ({ i: chunk.i as number, data: bytesOf(chunk.data) })),
+        );
       } else {
-        wire = bytesOf(row.wire);
+        const bytes = bytesOf(row.wire);
+        wire = bytes.length > 0 ? bytes : null;
       }
+      // Stop at the first unfinished envelope. Later seqs stay behind it, and
+      // the phone keeps its cursor, so the live note is listed again.
+      if (!wire) break;
       out.push({ seq: row.seq as number, wire, sizeClass: row.sizeClass as number });
     }
     return out;
@@ -764,6 +784,31 @@ export class MongoStore implements Store {
     await this.client?.close().catch(() => undefined);
     this.client = null;
   }
+}
+
+export function chunkCountOf(len: number): number {
+  return len > CHUNK ? Math.ceil(len / CHUNK) : 0;
+}
+
+/// Full wire, or null while any chunk is missing. A short or empty answer
+/// must not look like a delivered envelope.
+export function assembleChunks(chunkCount: number, chunks: { i: number; data: Uint8Array }[]): Uint8Array | null {
+  if (!Number.isInteger(chunkCount) || chunkCount <= 0) return null;
+  if (chunks.length !== chunkCount) return null;
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < chunkCount; i += 1) {
+    const chunk = chunks.find((row) => row.i === i);
+    if (!chunk || chunk.data.length === 0) return null;
+    parts.push(chunk.data);
+  }
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const wire = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    wire.set(part, offset);
+    offset += part.length;
+  }
+  return wire;
 }
 
 function bytesOf(value: unknown): Uint8Array {

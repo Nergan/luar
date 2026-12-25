@@ -3,7 +3,7 @@ import test from "node:test";
 import { blake3 } from "@noble/hashes/blake3";
 import { handle } from "../src/http.ts";
 import { leadingZeroBits, powHash, toHex, tokenHash } from "../src/pow.ts";
-import { LEGACY_TTL_MS, MemoryStore, RELAY_TTL_MS } from "../src/store.ts";
+import { assembleChunks, LEGACY_TTL_MS, MemoryStore, RELAY_TTL_MS } from "../src/store.ts";
 
 function solve(id: Uint8Array, bits: number): bigint {
   let nonce = 0n;
@@ -27,6 +27,18 @@ async function call(store: MemoryStore, method: string, path: string, body?: unk
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : {} };
 }
+
+test("a missing chunk is not a delivered envelope", () => {
+  const one = new Uint8Array([1, 2, 3]);
+  const two = new Uint8Array([4, 5]);
+  const full = assembleChunks(2, [
+    { i: 1, data: two },
+    { i: 0, data: one },
+  ]);
+  assert.deepEqual(full, new Uint8Array([1, 2, 3, 4, 5]));
+  assert.equal(assembleChunks(2, [{ i: 0, data: one }]), null);
+  assert.equal(assembleChunks(2, [{ i: 0, data: one }, { i: 1, data: new Uint8Array() }]), null);
+});
 
 test("health answers without a mailbox", async () => {
   const response = await call(new MemoryStore(), "GET", "/v1/health");

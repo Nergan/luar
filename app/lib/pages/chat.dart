@@ -91,6 +91,7 @@ class _ChatPageState extends State<ChatPage> {
   final _seenNotes = <String>{};
   final _freshNotes = <String>{};
   bool _notesPrimed = false;
+  Future<void>? _refreshTask;
 
   @override
   void initState() {
@@ -168,7 +169,7 @@ class _ChatPageState extends State<ChatPage> {
   bool get _canSend => !sending && !compressing && !recordingVoice && !recordingCircle && padFits && (_text.text.trim().isNotEmpty || attachments.isNotEmpty);
 
   void _syncPadFits() {
-    if (!quoteOk || cost == null) {
+    if (cost == null) {
       padFits = false;
       return;
     }
@@ -192,7 +193,19 @@ class _ChatPageState extends State<ChatPage> {
       });
       return;
     }
-    unawaited(_quote(generation, body, List<_Shot>.of(attachments)));
+    final shots = List<_Shot>.of(attachments);
+    final len = shots.isEmpty
+        ? utf8.encode(body).length
+        : bundleLen(
+            utf8.encode(body).length,
+            shots.map((shot) => BundlePartLen(kind: shot.kind, nameLen: utf8.encode(shot.name).length, bytes: shot.bytes.length)).toList(),
+          );
+    setState(() {
+      cost = padCostOf(len);
+      quoteOk = true;
+      _syncPadFits();
+    });
+    unawaited(_quote(generation, body, shots));
   }
 
   bool _stillOpening(Map<String, dynamic> reply) {
@@ -243,10 +256,24 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
-  Future<void> _refresh({bool quiet = false, bool again = false}) async {
-    if (widget.session.meeting) return;
-    await widget.session.command({'op': 'sync', 'conv': widget.conv});
-    if (again) await widget.session.command({'op': 'sync', 'conv': widget.conv});
+  Future<void> _refresh({bool quiet = false, bool again = false}) {
+    if (widget.session.meeting) return Future.value();
+    final running = _refreshTask;
+    if (running != null) {
+      if (quiet && !again) return running;
+      return running.then((_) => _refresh(quiet: quiet));
+    }
+    final task = _refreshNow(quiet: quiet);
+    _refreshTask = task;
+    return task.whenComplete(() {
+      if (identical(_refreshTask, task)) _refreshTask = null;
+    });
+  }
+
+  Future<void> _refreshNow({required bool quiet}) async {
+    await _showLocal(quiet: quiet);
+    if (!mounted) return;
+    await widget.session.command({'op': 'sync', 'conv': widget.conv, 'wait_ms': 6000});
     await _showLocal(quiet: quiet);
     if (!mounted) return;
     await widget.session.command({'op': 'read', 'conv': widget.conv});

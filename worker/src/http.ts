@@ -247,10 +247,23 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
   if (acked === "auth") return json({ error: "auth" }, 401);
 
   const after = Number(body.after ?? 0);
-  const [rows, receipts] = await Promise.all([
-    store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0),
-    store.receiptsFresh(id),
-  ]);
+  const waitMs = Math.min(7000, Math.max(0, Number(body.wait_ms ?? 0) || 0));
+  // Acks go out on this poll, so a waiting sender sees the receipt without
+  // sitting through another idle wait. An empty inbox waits for the next note.
+  const hold = waitMs > 0 && ackList.length === 0;
+  let rows = await store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0);
+  let receipts = await store.receiptsFresh(id);
+  if (hold && rows.length === 0 && receipts.length === 0) {
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      await sleep(300);
+      [rows, receipts] = await Promise.all([
+        store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0),
+        store.receiptsFresh(id),
+      ]);
+      if (rows.length > 0 || receipts.length > 0) break;
+    }
+  }
   const latest = await store.loadBoxes([inbox]);
   const seenAt = latest.find((box) => box.id === inbox)?.seenAt ?? theirs.seenAt;
   const age = Date.now() - seenAt;
@@ -297,6 +310,10 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function toHex(bytes: Uint8Array): string {

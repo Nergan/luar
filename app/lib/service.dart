@@ -79,7 +79,7 @@ class LuarTaskHandler extends TaskHandler {
       if (key.length != 32) return;
       final root = (await getApplicationSupportDirectory()).path;
       bridge = Bridge.open(root, key);
-      bridge.commandSync({'op': 'sync'});
+      bridge.commandSync({'op': 'sync', 'wait_ms': 6000});
       FlutterForegroundTask.updateService(notificationText: 'luar is active', notificationButtons: const [mailboxStopButton]);
     } catch (_) {
       FlutterForegroundTask.updateService(notificationText: 'luar is active', notificationButtons: const [mailboxStopButton]);
@@ -165,7 +165,7 @@ void _initTask() {
     ),
     iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
     foregroundTaskOptions: ForegroundTaskOptions(
-      eventAction: ForegroundTaskEventAction.repeat(20000),
+      eventAction: ForegroundTaskEventAction.repeat(2000),
       autoRunOnBoot: true,
       autoRunOnMyPackageReplaced: true,
       allowWakeLock: true,

@@ -57,6 +57,9 @@ struct Outgoing {
     digest: String,
     #[serde(default)]
     relay_until: u64,
+    /// When an accepted copy may be sent again if the other phone has not opened it.
+    #[serde(default)]
+    retry_at: u64,
     #[serde(default)]
     delivered: bool,
     /// Why the last upload failed. Empty while the note is still a draft or already accepted.
@@ -784,6 +787,7 @@ impl Chat {
             sent_after,
             digest: hex_id(blake3::hash(&wire).as_bytes()),
             relay_until: 0,
+            retry_at: 0,
             delivered: false,
             fail: String::new(),
         });
@@ -1160,7 +1164,16 @@ impl Chat {
         if !item.on_server {
             return true;
         }
-        now >= item.relay_until && peer_fresh
+        if !peer_fresh {
+            return false;
+        }
+        // A copy that is already on the mailbox is sent again while the other
+        // phone is here, so a missing chunk can be finished. The first retry
+        // for an older note is immediate.
+        if item.retry_at == 0 || now >= item.retry_at {
+            return true;
+        }
+        now >= item.relay_until
     }
 
     /// The relay accepted this copy. The wire stays until the other phone acks.
@@ -1169,6 +1182,7 @@ impl Chat {
             item.on_server = true;
             item.seq = seq;
             item.relay_until = relay_until;
+            item.retry_at = relay_until.saturating_sub(RELAY_SECS).saturating_add(45);
             item.fail.clear();
         }
         self.save_state()
@@ -1987,6 +2001,7 @@ mod tests {
         a.mark_on_relay(&id, 1, now + RELAY_SECS).unwrap();
         assert_eq!(a.messages_json(5)["messages"][0]["status"].as_str(), Some("mailbox"));
         assert!(a.due_uploads(now + 10, true).is_empty());
+        assert_eq!(a.due_uploads(now + 45, true).len(), 1);
         assert!(!a.state.outbox[0].wire.is_empty());
         assert!(a.due_uploads(now + RELAY_SECS, false).is_empty());
         let again = a.due_uploads(now + RELAY_SECS, true);

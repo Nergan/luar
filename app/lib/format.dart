@@ -131,7 +131,7 @@ String costAside(int units) => 'costs ❍ ${groupedCount(units)}';
 String noteMeta(int secs, String status, int cost) {
   final at = secs <= 0 ? '' : _stamp(secs);
   final mark = statusWord(status);
-  final spent = cost > 0 ? notesLabel(cost) : '';
+  final spent = cost > 0 ? '❍ ${groupedCount(cost).replaceAll(' ', '\u00A0')}' : '';
   return [at, mark, spent].where((part) => part.isNotEmpty).join(' · ');
 }
 

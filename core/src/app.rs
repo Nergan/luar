@@ -876,12 +876,12 @@ fn agent_of(lock: &Mutex<Inner>) -> (ureq::Agent, String) {
 
 fn sync_op(lock: &Mutex<Inner>, request: &Value) -> Value {
     let conv = request.get("conv").and_then(|v| v.as_str()).unwrap_or("");
+    let wait_ms = request.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(0).min(7000);
     let result = if conv.is_empty() {
-        sync_all_live(lock)
+        sync_all_live(lock, wait_ms)
     } else {
-        // Twelve seconds covers a cold mailbox. A warm poll finishes much
-        // sooner. Receipts and presence continue on the next poll.
-        sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(12))
+        // Sixteen seconds covers a cold mailbox and one wait for the next note.
+        sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(16), wait_ms)
     };
     match result {
         Ok(value) => value,
@@ -889,10 +889,10 @@ fn sync_op(lock: &Mutex<Inner>, request: &Value) -> Value {
     }
 }
 
-fn sync_one(lock: &Mutex<Inner>, conv: &str, deadline: std::time::Instant) -> Result<Value, String> {
+fn sync_one(lock: &Mutex<Inner>, conv: &str, deadline: std::time::Instant, wait_ms: u64) -> Result<Value, String> {
     let (agent, server) = agent_of(lock);
     let mut gate = ChatGate { lock, conv };
-    let value = net::sync_releasing(&mut gate, &agent, &server, deadline)?;
+    let value = net::sync_releasing(&mut gate, &agent, &server, deadline, wait_ms)?;
     if value.get("drop").and_then(|v| v.as_bool()).unwrap_or(false) {
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         delete_chat(&mut guard, conv)?;
@@ -900,7 +900,7 @@ fn sync_one(lock: &Mutex<Inner>, conv: &str, deadline: std::time::Instant) -> Re
     Ok(value)
 }
 
-fn sync_all_live(lock: &Mutex<Inner>) -> Result<Value, String> {
+fn sync_all_live(lock: &Mutex<Inner>, wait_ms: u64) -> Result<Value, String> {
     let mut sent = 0u64;
     let mut got = 0u64;
     let mut errors = Vec::new();
@@ -917,7 +917,7 @@ fn sync_all_live(lock: &Mutex<Inner>) -> Result<Value, String> {
         }
         let Some(conv) = row.get("conv").and_then(|v| v.as_str()) else { continue };
         let conv = conv.to_string();
-        match sync_one(lock, &conv, deadline) {
+        match sync_one(lock, &conv, deadline, wait_ms) {
             Ok(value) => {
                 sent += value.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
                 got += value.get("got").and_then(|v| v.as_u64()).unwrap_or(0);

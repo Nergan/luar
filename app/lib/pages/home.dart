@@ -148,7 +148,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _reloadNow() async {
-    await widget.session.command({'op': 'sync'});
+    await widget.session.command({'op': 'sync', 'wait_ms': 1500});
     final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
     if (!mounted) return;

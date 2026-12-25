@@ -1,15 +1,17 @@
 ------------------------------ MODULE LuarMail ------------------------------
-\* Mailbox put / list / ack, and the phone poll in net.rs sync_chat.
+\* Mailbox put / list / ack, and the phone poll in net.rs sync_releasing.
 \*
 \* Finite bound: 3 notes, each put at most twice. A list returns at most
-\* CAP = 2 envelopes with seq greater than the saved cursor. The real
-\* worker uses 20; the control flow is the same bound with a smaller cap.
-\* One step is one put, one accept, one ack, or a crash that drops the rest
-\* of the batch. The saved cursor moves only after the whole batch.
+\* CAP = 2 ready envelopes. The real worker uses 20. A put first reserves a
+\* seq and only then marks it ready, the same split as writing chunks and
+\* then the envelope row. A crash between those writes leaves the seq live
+\* and unready. The list stops there and does not return a later seq.
 \*
-\* A second put of a note that is still on the server is a no-op.
+\* A second put of a note that is still on the server finishes a missing
+\* publish, or is a no-op when the seq is already ready.
 \* A second put after ack is a new seq (the server forgot the digest).
 \* Opening it again must not count: the ranges are already erased.
+\* The saved cursor moves only after the whole listed batch.
 
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -19,16 +21,21 @@ CAP == 2
 
 MinOf(S) == CHOOSE s \in S : \A t \in S : s <= t
 
-Batch(live, after, next) ==
-  LET S == {s \in 1..MaxSeq : s <= next /\ s > after /\ live[s] /= 0}
-  IN IF S = {} THEN << >>
-     ELSE IF Cardinality(S) = 1 THEN << MinOf(S) >>
-     ELSE << MinOf(S), MinOf(S \ {MinOf(S)}) >>
+\* Ready live seqs after the cursor, stopping at the first unready live seq.
+Batch(live, ready, after, next) ==
+  LET liveAfter == {s \in 1..MaxSeq : s <= next /\ s > after /\ live[s] /= 0}
+      hole == {s \in liveAfter : s \notin ready}
+      stop == IF hole = {} THEN MaxSeq + 1 ELSE MinOf(hole)
+      visible == {s \in liveAfter : s \in ready /\ s < stop}
+  IN IF visible = {} THEN << >>
+     ELSE IF Cardinality(visible) = 1 THEN << MinOf(visible) >>
+     ELSE << MinOf(visible), MinOf(visible \ {MinOf(visible)}) >>
 
 (* --algorithm Mail
 variables
   next = 0,
   live = [s \in 1..MaxSeq |-> 0],
+  ready = {},
   after = 0,
   times = [i \in Ids |-> 0],
   erased = {},
@@ -43,12 +50,22 @@ PeerLoop:
     or
       with id \in Ids do
         await next < MaxSeq;
-        if puts[id] = 0 \/ (id \in erased /\ \A s \in 1..MaxSeq : live[s] /= id)
+        if \E s \in 1..MaxSeq : live[s] = id /\ s \notin ready
+        then
+          with s = CHOOSE s \in 1..MaxSeq : live[s] = id /\ s \notin ready do
+            ready := ready \cup {s}
+          end with
+        elsif puts[id] = 0 \/ (id \in erased /\ \A s \in 1..MaxSeq : live[s] /= id)
         then
           with seq = next + 1 do
             next := seq;
             live[seq] := id;
-            puts[id] := puts[id] + 1
+            puts[id] := puts[id] + 1;
+            either
+              ready := ready \cup {seq}
+            or
+              skip
+            end either
           end with
         else
           await \E s \in 1..MaxSeq : live[s] = id;
@@ -67,7 +84,7 @@ PLoop:
     either
       skip
     or
-      queue := Batch(live, after, next);
+      queue := Batch(live, ready, after, next);
       idx := 1;
       last := after;
       goto Step
@@ -101,6 +118,7 @@ AfterAccept:
 Ack:
   with s = queue[idx] do
     live[s] := 0;
+    ready := ready \ {s};
     last := IF s > last THEN s ELSE last;
     idx := idx + 1
   end with;
@@ -113,16 +131,18 @@ AfterAck:
   end either
 end process
 end algorithm *)
-\* BEGIN TRANSLATION (chksum(pcal) = "a09af1a8" /\ chksum(tla) = "3580c720")
-VARIABLES next, live, after, times, erased, puts, pc, queue, idx, last
+\* BEGIN TRANSLATION
+VARIABLES next, live, ready, after, times, erased, puts, pc, queue, idx, last
 
-vars == << next, live, after, times, erased, puts, pc, queue, idx, last >>
+vars == << next, live, ready, after, times, erased, puts, pc, queue, idx, 
+           last >>
 
 ProcSet == {"peer"} \cup {"phone"}
 
 Init == (* Global variables *)
         /\ next = 0
         /\ live = [s \in 1..MaxSeq |-> 0]
+        /\ ready = {}
         /\ after = 0
         /\ times = [i \in Ids |-> 0]
         /\ erased = {}
@@ -136,17 +156,25 @@ Init == (* Global variables *)
 
 PeerLoop == /\ pc["peer"] = "PeerLoop"
             /\ \/ /\ TRUE
-                  /\ UNCHANGED <<next, live, puts>>
+                  /\ UNCHANGED <<next, live, ready, puts>>
                \/ /\ \E id \in Ids:
                        /\ next < MaxSeq
-                       /\ IF puts[id] = 0 \/ (id \in erased /\ \A s \in 1..MaxSeq : live[s] /= id)
-                             THEN /\ LET seq == next + 1 IN
-                                       /\ next' = seq
-                                       /\ live' = [live EXCEPT ![seq] = id]
-                                       /\ puts' = [puts EXCEPT ![id] = puts[id] + 1]
-                             ELSE /\ \E s \in 1..MaxSeq : live[s] = id
-                                  /\ TRUE
+                       /\ IF \E s \in 1..MaxSeq : live[s] = id /\ s \notin ready
+                             THEN /\ LET s == CHOOSE s \in 1..MaxSeq : live[s] = id /\ s \notin ready IN
+                                       ready' = (ready \cup {s})
                                   /\ UNCHANGED << next, live, puts >>
+                             ELSE /\ IF puts[id] = 0 \/ (id \in erased /\ \A s \in 1..MaxSeq : live[s] /= id)
+                                        THEN /\ LET seq == next + 1 IN
+                                                  /\ next' = seq
+                                                  /\ live' = [live EXCEPT ![seq] = id]
+                                                  /\ puts' = [puts EXCEPT ![id] = puts[id] + 1]
+                                                  /\ \/ /\ ready' = (ready \cup {seq})
+                                                     \/ /\ TRUE
+                                                        /\ ready' = ready
+                                        ELSE /\ \E s \in 1..MaxSeq : live[s] = id
+                                             /\ TRUE
+                                             /\ UNCHANGED << next, live, ready, 
+                                                             puts >>
             /\ pc' = [pc EXCEPT !["peer"] = "PeerLoop"]
             /\ UNCHANGED << after, times, erased, queue, idx, last >>
 
@@ -156,11 +184,11 @@ PLoop == /\ pc["phone"] = "PLoop"
          /\ \/ /\ TRUE
                /\ pc' = [pc EXCEPT !["phone"] = "PLoop"]
                /\ UNCHANGED <<queue, idx, last>>
-            \/ /\ queue' = Batch(live, after, next)
+            \/ /\ queue' = Batch(live, ready, after, next)
                /\ idx' = 1
                /\ last' = after
                /\ pc' = [pc EXCEPT !["phone"] = "Step"]
-         /\ UNCHANGED << next, live, after, times, erased, puts >>
+         /\ UNCHANGED << next, live, ready, after, times, erased, puts >>
 
 Step == /\ pc["phone"] = "Step"
         /\ IF idx > Len(queue)
@@ -168,7 +196,8 @@ Step == /\ pc["phone"] = "Step"
                    /\ pc' = [pc EXCEPT !["phone"] = "PLoop"]
               ELSE /\ pc' = [pc EXCEPT !["phone"] = "Accept"]
                    /\ after' = after
-        /\ UNCHANGED << next, live, times, erased, puts, queue, idx, last >>
+        /\ UNCHANGED << next, live, ready, times, erased, puts, queue, idx, 
+                        last >>
 
 Accept == /\ pc["phone"] = "Accept"
           /\ LET s == queue[idx] IN
@@ -179,17 +208,18 @@ Accept == /\ pc["phone"] = "Accept"
                     ELSE /\ TRUE
                          /\ UNCHANGED << times, erased >>
           /\ pc' = [pc EXCEPT !["phone"] = "AfterAccept"]
-          /\ UNCHANGED << next, live, after, puts, queue, idx, last >>
+          /\ UNCHANGED << next, live, ready, after, puts, queue, idx, last >>
 
 AfterAccept == /\ pc["phone"] = "AfterAccept"
                /\ \/ /\ pc' = [pc EXCEPT !["phone"] = "Ack"]
                   \/ /\ pc' = [pc EXCEPT !["phone"] = "PLoop"]
-               /\ UNCHANGED << next, live, after, times, erased, puts, queue, 
-                               idx, last >>
+               /\ UNCHANGED << next, live, ready, after, times, erased, puts, 
+                               queue, idx, last >>
 
 Ack == /\ pc["phone"] = "Ack"
        /\ LET s == queue[idx] IN
             /\ live' = [live EXCEPT ![s] = 0]
+            /\ ready' = ready \ {s}
             /\ last' = (IF s > last THEN s ELSE last)
             /\ idx' = idx + 1
        /\ pc' = [pc EXCEPT !["phone"] = "AfterAck"]
@@ -198,8 +228,8 @@ Ack == /\ pc["phone"] = "Ack"
 AfterAck == /\ pc["phone"] = "AfterAck"
             /\ \/ /\ pc' = [pc EXCEPT !["phone"] = "Step"]
                \/ /\ pc' = [pc EXCEPT !["phone"] = "PLoop"]
-            /\ UNCHANGED << next, live, after, times, erased, puts, queue, idx, 
-                            last >>
+            /\ UNCHANGED << next, live, ready, after, times, erased, puts, 
+                            queue, idx, last >>
 
 Phone == PLoop \/ Step \/ Accept \/ AfterAccept \/ Ack \/ AfterAck
 
@@ -207,7 +237,7 @@ Next == Peer \/ Phone
 
 Spec == Init /\ [][Next]_vars
 
-\* END TRANSLATION 
+\* END TRANSLATION
 
 NoSkip == \A s \in 1..MaxSeq : live[s] /= 0 => s > after
 

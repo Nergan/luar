@@ -56,6 +56,7 @@ void main() {
     expect(whenProblem(parseWhen('24.12.26 17:00')!, born: born, now: now), isNull);
     expect(whenProblem(parseWhen('24.12.26')!, born: born, now: now), isNull);
     expect(noteMeta(now, 'read', 90), '24.12.26 18:00 · seen · ❍ 90');
+    expect(noteMeta(now, 'mailbox', 1048608), '24.12.26 18:00 · at the mailbox · ❍ 1\u00A0048\u00A0608');
     expect(looksLikeAudio('song.MP3'), isTrue);
     expect(looksLikeAudio('notes.pdf'), isFalse);
     expect(noteTime(0), '');

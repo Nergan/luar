@@ -14,7 +14,7 @@ pub trait OpenChat {
     fn with_chat<R>(&mut self, f: impl FnOnce(&mut Chat) -> Result<R, String>) -> Result<R, String>;
 }
 
-pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
+pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, deadline: Instant, wait_ms: u64) -> Result<Value, String> {
     if deadline_passed(deadline) {
         return touch.with_chat(|chat| Ok(poll_result(chat, 0, 0, false)));
     }
@@ -66,7 +66,9 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
     uploads = touch.with_chat(|chat| {
         Ok(uploads.into_iter().filter(|(id, _)| chat.still_queued(id)).collect::<Vec<_>>())
     })?;
-    let page = match retry_busy(|| poll_once(agent, server, &out_box, &out_token, &in_box, &in_token, &uploads, after, &queued_acks, &queued_forgets, cursor)) {
+    // Acks leave on the next poll. Waiting again would hide the receipt.
+    let wait = if queued_acks.is_empty() { wait_ms } else { 0 };
+    let page = match retry_busy(|| poll_once(agent, server, &out_box, &out_token, &in_box, &in_token, &uploads, after, &queued_acks, &queued_forgets, cursor, wait)) {
         Ok(page) => page,
         Err(err) if err.contains("answered 404") => return sync_separate(touch, agent, server, deadline),
         Err(err) => return Err(err),
@@ -110,31 +112,18 @@ pub fn sync_releasing(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &s
         next_acks = queued_acks;
     }
     let mut got = 0u64;
-    let mut accepted = Vec::new();
-    for item in &page.envelopes {
-        let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-        let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
-        accepted.push((seq, base64_decode(wire)?));
-    }
+    let accepted = page_wires(&page.envelopes)?;
     let stored = touch.with_chat(|chat| {
         let mut count = 0u64;
         for (_, bytes) in &accepted {
-            if !bytes.is_empty() {
-                chat.accept(bytes)?;
-                count += 1;
-            }
+            chat.accept(bytes)?;
+            count += 1;
         }
         Ok(count)
     })?;
     got += stored;
     if previous_done {
-        for (seq, bytes) in &accepted {
-            if bytes.is_empty() {
-                if next_acks.is_empty() {
-                    last = last.max(*seq);
-                }
-                continue;
-            }
+        for (seq, _) in &accepted {
             next_acks.push(*seq);
         }
     }
@@ -199,6 +188,7 @@ fn poll_once(
     acks: &[u64],
     forgets: &[String],
     cursor: Option<u64>,
+    wait_ms: u64,
 ) -> Result<PollPage, String> {
     let puts: Vec<Value> = uploads
         .iter()
@@ -212,6 +202,7 @@ fn poll_once(
         "acks": acks,
         "forget": forgets,
         "saw": cursor,
+        "wait_ms": wait_ms,
     });
     let url = format!("{server}/v1/mailboxes/{}/poll", hex::encode(out_box));
     let response = agent
@@ -368,13 +359,14 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
             let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
             pending.push((seq, base64_decode(wire)?));
         }
+        if pending.iter().any(|(_, bytes)| bytes.is_empty()) {
+            return Err("The mailbox returned an unfinished envelope.".into());
+        }
         let accepted = touch.with_chat(|chat| {
             let mut count = 0u64;
             for (_, bytes) in &pending {
-                if !bytes.is_empty() {
-                    chat.accept(bytes)?;
-                    count += 1;
-                }
+                chat.accept(bytes)?;
+                count += 1;
             }
             Ok(count)
         })?;
@@ -421,7 +413,7 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
     // The receiver already shows the note once it is accepted. The ack is what
     // lets the sender leave "sending", so it is not dropped when the download
     // used the deadline. One wave, at most one page.
-    let ack_ids: Vec<u64> = pending.iter().filter(|(_, bytes)| !bytes.is_empty()).map(|(seq, _)| *seq).collect();
+    let ack_ids: Vec<u64> = pending.iter().map(|(seq, _)| *seq).collect();
     let acked = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for seq in ack_ids {
@@ -433,11 +425,7 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
     });
     let mut last = after;
     let mut ack_at = 0usize;
-    for (seq, bytes) in &pending {
-        if bytes.is_empty() {
-            last = last.max(*seq);
-            continue;
-        }
+    for (seq, _) in &pending {
         if ack_at >= acked.len() || !acked[ack_at] {
             break;
         }
@@ -453,6 +441,21 @@ fn sync_separate(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, d
 
 fn poll_result(chat: &Chat, sent: u64, got: u64, drop_it: bool) -> Value {
     json!({"ok": true, "sent": sent, "got": got, "drop": drop_it, "warning": chat.warning()})
+}
+
+/// An empty wire is an unfinished envelope, not a hole the cursor may cross.
+fn page_wires(envelopes: &[Value]) -> Result<Vec<(u64, Vec<u8>)>, String> {
+    let mut accepted = Vec::new();
+    for item in envelopes {
+        let seq = item.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+        let wire = item.get("wire").and_then(|v| v.as_str()).unwrap_or("");
+        let bytes = base64_decode(wire)?;
+        if bytes.is_empty() {
+            return Err("The mailbox returned an unfinished envelope.".into());
+        }
+        accepted.push((seq, bytes));
+    }
+    Ok(accepted)
 }
 
 /// After the mailbox accepts a copy, drop it again if this phone already cancelled the note.
@@ -798,7 +801,8 @@ pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::peer_is_here;
+    use super::{page_wires, peer_is_here};
+    use serde_json::json;
 
     #[test]
     fn a_recent_mailbox_touch_counts_as_here() {
@@ -809,10 +813,21 @@ mod tests {
         assert!(!peer_is_here(0, now));
         assert!(!peer_is_here(now + 6_000, now));
     }
+
+    #[test]
+    fn an_unfinished_envelope_does_not_become_a_page() {
+        let page = vec![json!({"seq": 4, "wire": ""})];
+        let err = page_wires(&page).unwrap_err();
+        assert!(err.contains("unfinished"), "{err}");
+        let full = vec![json!({"seq": 5, "wire": "YQ=="})];
+        assert_eq!(page_wires(&full).unwrap(), vec![(5, b"a".to_vec())]);
+    }
 }
 
 pub fn agent() -> ureq::Agent {
     // A cold mailbox opens Mongo before it can answer. Three seconds gave up
     // while that was still happening, and the note looked refused.
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build()
+    // A poll may wait for the next note. Ten seconds cut that wait off
+    // while the mailbox was still holding the request.
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(16)).build()
 }
