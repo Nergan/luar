@@ -141,6 +141,9 @@ impl Core {
         if op == "sync" {
             return sync_op(&self.inner, request);
         }
+        if op == "flush" {
+            return flush_op(&self.inner, request);
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
         if op == "start_receive" || op == "cancel" {
             self.scan.reset();
@@ -884,6 +887,20 @@ fn sync_op(lock: &Mutex<Inner>, request: &Value) -> Value {
         sync_one(lock, conv, std::time::Instant::now() + std::time::Duration::from_secs(16), wait_ms)
     };
     match result {
+        Ok(value) => value,
+        Err(err) => json!({"ok": false, "error": err}),
+    }
+}
+
+fn flush_op(lock: &Mutex<Inner>, request: &Value) -> Value {
+    let conv = request.get("conv").and_then(|v| v.as_str()).unwrap_or("");
+    if conv.is_empty() {
+        return json!({"ok": false, "error": "Missing chat."});
+    }
+    let (agent, server) = agent_of(lock);
+    let mut gate = ChatGate { lock, conv };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(16);
+    match net::flush_uploads(&mut gate, &agent, &server, deadline) {
         Ok(value) => value,
         Err(err) => json!({"ok": false, "error": err}),
     }

@@ -146,6 +146,44 @@ struct PollPage {
     online: bool,
 }
 
+/// Puts waiting notes without waiting for the inbox poll. The chat screen can
+/// call this while a long poll is already in flight, so a new note leaves at once.
+pub fn flush_uploads(touch: &mut impl OpenChat, agent: &ureq::Agent, server: &str, deadline: Instant) -> Result<Value, String> {
+    if deadline_passed(deadline) {
+        return touch.with_chat(|chat| Ok(poll_result(chat, 0, 0, false)));
+    }
+    let registered = touch.with_chat(|chat| Ok(chat.registered()))?;
+    if !registered {
+        return touch.with_chat(|chat| Ok(poll_result(chat, 0, 0, false)));
+    }
+    let now = now_secs();
+    let snap = touch.with_chat(|chat| {
+        let (out_box, out_token) = chat.outbox_token()?;
+        Ok((out_box, out_token, fit_uploads(chat.due_uploads(now, chat.relay_ready()))))
+    })?;
+    let (out_box, out_token, mut uploads) = snap;
+    uploads = touch.with_chat(|chat| {
+        Ok(uploads.into_iter().filter(|(id, _)| chat.still_queued(id)).collect::<Vec<_>>())
+    })?;
+    let mut sent = 0u64;
+    for (id, wire) in uploads {
+        if deadline_passed(deadline) {
+            break;
+        }
+        match retry_busy(|| put_envelope(agent, server, &out_box, &out_token, &wire)) {
+            Ok((seq, until)) => {
+                if finish_put(touch, agent, server, &out_box, &out_token, &id, &wire, seq, until)? {
+                    sent += 1;
+                }
+            }
+            Err(err) => {
+                touch.with_chat(|chat| chat.note_fail(&id, &err))?;
+            }
+        }
+    }
+    touch.with_chat(|chat| Ok(poll_result(chat, sent, 0, false)))
+}
+
 fn fit_uploads(uploads: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut bytes = 0usize;

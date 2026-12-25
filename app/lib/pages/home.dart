@@ -44,6 +44,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _nickTimer;
   Timer? _updateTimer;
   bool _probing = false;
+  bool _wasVisible = true;
   bool _loadingNick = true;
   late final Future<void> _nickReady;
   int ceiling = meetingCap;
@@ -122,8 +123,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() => ceiling = meetingCeiling(bytes));
   }
 
+  bool get _homeVisible => ModalRoute.of(context)?.isCurrent ?? true;
+
   Future<void> _probe() async {
-    if (_probing) return;
+    if (_probing || !_homeVisible) return;
     _probing = true;
     try {
       final up = await workerUp(widget.session);
@@ -148,6 +151,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _reloadNow() async {
+    if (!_homeVisible) return;
     await widget.session.command({'op': 'sync', 'wait_ms': 1500});
     final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
@@ -249,6 +253,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final visible = _homeVisible;
+    if (visible && !_wasVisible) {
+      _wasVisible = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_homeVisible) return;
+        unawaited(_probe());
+        unawaited(_reload());
+      });
+    } else if (!visible) {
+      _wasVisible = false;
+    }
     final room = ceiling >= meetingPair;
     return Scaffold(
       appBar: AppBar(

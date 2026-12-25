@@ -396,10 +396,8 @@ export class MongoStore implements Store {
   }
 
   private async db() {
-    // Keep the socket while the isolate is warm. Closing it after one idle
-    // second made every poll open Mongo again, and that wait sat on the phone.
-    // A frozen isolate leaves a dead socket; the next command fails and the
-    // caller drops this store so the following poll opens a live connection.
+    // Open once for this request, including the long-poll checks. The caller
+    // closes the socket when the response is ready.
     if (!this.client) {
       const user = this.env.MONGO_USER ?? "";
       const pass = this.env.MONGO_PASS ?? "";

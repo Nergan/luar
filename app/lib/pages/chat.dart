@@ -270,6 +270,14 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _pushOut() async {
+    await widget.session.command({'op': 'flush', 'conv': widget.conv});
+    if (!mounted) return;
+    await _showLocal(quiet: true);
+    if (!mounted) return;
+    unawaited(_refresh(quiet: true, again: true));
+  }
+
   Future<void> _refreshNow({required bool quiet}) async {
     await _showLocal(quiet: quiet);
     if (!mounted) return;
@@ -440,7 +448,7 @@ class _ChatPageState extends State<ChatPage> {
       setState(() => attachments.clear());
       _text.clear();
       await _showLocal();
-      unawaited(_refresh(quiet: true, again: true));
+      unawaited(_pushOut());
     } finally {
       if (mounted) setState(() => sending = false);
     }
