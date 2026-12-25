@@ -45,6 +45,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _updateTimer;
   bool _probing = false;
   bool _wasVisible = true;
+  bool _routeVisible = true;
   bool _loadingNick = true;
   late final Future<void> _nickReady;
   int ceiling = meetingCap;
@@ -123,7 +124,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() => ceiling = meetingCeiling(bytes));
   }
 
-  bool get _homeVisible => ModalRoute.of(context)?.isCurrent ?? true;
+  bool get _homeVisible => _routeVisible;
 
   Future<void> _probe() async {
     if (_probing || !_homeVisible) return;
@@ -156,18 +157,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final reply = await widget.session.command({'op': 'list'});
     final raw = reply['chats'];
     if (!mounted) return;
+    if (reply['ok'] != true || raw is! List) {
+      final message = '${reply['error'] ?? ''}';
+      setState(() {
+        error = message == 'Luar is still opening.' || message == 'luar is still opening.' || message.isEmpty ? '' : uiCopy(message);
+      });
+      if (!listed) {
+        Future<void>.delayed(const Duration(milliseconds: 400), () {
+          if (mounted && _homeVisible) unawaited(_reload());
+        });
+      }
+      return;
+    }
     setState(() {
       listed = true;
-      chats = raw is List
-          ? raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).where((item) => item['closing'] != true).toList()
-          : [];
+      chats = raw.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).where((item) => item['closing'] != true).toList();
       chats.sort((a, b) => ((b['at'] as num?)?.toInt() ?? 0).compareTo((a['at'] as num?)?.toInt() ?? 0));
-      if (reply['ok'] == false) {
-        final message = '${reply['error'] ?? ''}';
-        error = message == 'Luar is still opening.' || message == 'luar is still opening.' ? '' : uiCopy(message);
-      } else {
-        error = '';
-      }
+      error = '';
     });
   }
 
@@ -253,7 +259,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final visible = _homeVisible;
+    final visible = ModalRoute.of(context)?.isCurrent ?? true;
+    _routeVisible = visible;
     if (visible && !_wasVisible) {
       _wasVisible = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -9,6 +9,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
+import 'mailbox_mark.dart';
 import 'session.dart';
 
 @pragma('vm:entry-point')
@@ -75,6 +76,7 @@ class LuarTaskHandler extends TaskHandler {
         await FlutterForegroundTask.stopService();
         return;
       }
+      if (await uiHoldsMailbox()) return;
       final key = Uint8List.fromList(base64Decode(encoded));
       if (key.length != 32) return;
       final root = (await getApplicationSupportDirectory()).path;

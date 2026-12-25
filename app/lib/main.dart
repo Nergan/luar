@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'format.dart';
+import 'mailbox_mark.dart';
 import 'pages/home.dart';
 import 'scratch.dart';
 import 'service.dart';
@@ -76,6 +77,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
     _opening = true;
     try {
       if (session.bridge == null && session.root.isNotEmpty) {
+        await markUiForeground(true);
         await _stopMailbox();
       }
       await session.foreground();
@@ -98,7 +100,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _resumed = false;
-      session.background();
+      unawaited(session.background());
     } else if (state == AppLifecycleState.resumed) {
       _resumed = true;
       unawaited(_resume());

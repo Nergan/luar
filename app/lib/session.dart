@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bridge.dart';
+import 'mailbox_mark.dart';
 import 'update.dart';
 
 class Session extends ChangeNotifier {
@@ -30,6 +31,7 @@ class Session extends ChangeNotifier {
       try {
         await _storage.delete(key: 'pin_hash').timeout(const Duration(seconds: 8));
       } catch (_) {}
+      await markUiForeground(true);
       final last = await _takeLock();
       if (last.isEmpty || last == 'window') return;
       await _stuck(last);
@@ -86,10 +88,12 @@ class Session extends ChangeNotifier {
     bridge = null;
     notifyListeners();
     await current?.release();
+    await markUiForeground(false);
   }
 
   Future<void> foreground() async {
     if (bridge != null || root.isEmpty) return;
+    await markUiForeground(true);
     final last = await _takeLock();
     if (last.isEmpty || last == 'window') return;
     await _stuck(last);
