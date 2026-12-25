@@ -51,6 +51,8 @@ class _ChatPageState extends State<ChatPage> {
   String mineName = '';
   int? cost;
   bool rename = false;
+  bool padFits = false;
+  bool quoteOk = false;
   bool loaded = false;
   bool sending = false;
   bool picking = false;
@@ -159,7 +161,17 @@ class _ChatPageState extends State<ChatPage> {
 
   int _previewGen = 0;
 
-  bool get _canSend => !sending && !compressing && !recordingVoice && !recordingCircle && (_text.text.trim().isNotEmpty || attachments.isNotEmpty);
+  bool get _canSend => !sending && !compressing && !recordingVoice && !recordingCircle && padFits && (_text.text.trim().isNotEmpty || attachments.isNotEmpty);
+
+  void _syncPadFits() {
+    if (!quoteOk || cost == null) {
+      padFits = false;
+      return;
+    }
+    final left = (balance['left'] as num?)?.toInt() ?? 0;
+    final mediaLeft = (balance['media_left'] as num?)?.toInt() ?? left;
+    padFits = draftFitsPad(cost: cost!, left: left, mediaLeft: mediaLeft, media: attachments.isNotEmpty);
+  }
 
   void _onCompose() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -169,7 +181,11 @@ class _ChatPageState extends State<ChatPage> {
     final generation = ++_previewGen;
     final body = _text.text;
     if (body.isEmpty && attachments.isEmpty) {
-      setState(() => cost = null);
+      setState(() {
+        cost = null;
+        quoteOk = false;
+        padFits = false;
+      });
       return;
     }
     unawaited(_quote(generation, body, List<_Shot>.of(attachments)));
@@ -188,14 +204,19 @@ class _ChatPageState extends State<ChatPage> {
     if (reply['ok'] != true) {
       setState(() {
         error = uiCopy('${reply['error'] ?? ''}');
-        cost = null;
+        cost = (reply['cost'] as num?)?.toInt();
+        quoteOk = false;
+        rename = reply['rename'] == true;
+        _syncPadFits();
       });
       return;
     }
     setState(() {
       cost = (reply['cost'] as num?)?.toInt() ?? 0;
       rename = reply['rename'] == true;
+      quoteOk = true;
       error = '';
+      _syncPadFits();
     });
   }
 
@@ -222,6 +243,7 @@ class _ChatPageState extends State<ChatPage> {
 
   bool _sameBalance(Map<String, dynamic> next) {
     return balance['left'] == next['left'] &&
+        balance['media_left'] == next['media_left'] &&
         balance['name'] == next['name'] &&
         balance['peer_online'] == next['peer_online'] &&
         balance['warning'] == next['warning'] &&
@@ -275,6 +297,7 @@ class _ChatPageState extends State<ChatPage> {
       selected.removeWhere((id) => !messages.any((item) => item['id'] == id));
       if (selected.isEmpty) picking = false;
       error = '';
+      _syncPadFits();
     });
     final jump = _around;
     if (jump != null && jump.isNotEmpty) {
@@ -317,11 +340,9 @@ class _ChatPageState extends State<ChatPage> {
     final body = _text.text;
     final shots = List<_Shot>.of(attachments);
     if (sending || compressing || recordingVoice || recordingCircle || (body.trim().isEmpty && shots.isEmpty)) return;
+    await _quote(_previewGen, body, shots);
+    if (!mounted || !padFits) return;
     if (shots.isNotEmpty) {
-      if (cost == null) {
-        await _quote(_previewGen, body, shots);
-        if (!mounted || cost == null) return;
-      }
       final weight = notesLabel(noteUnits(cost ?? 0, unitOf(balance)));
       final go = await showDialog<bool>(
         context: context,

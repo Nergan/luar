@@ -67,6 +67,24 @@ void main() {
     expect(bytesLabel(5 * 1024 * 1024), '5 mb');
   });
 
+  test('a refill fill starts from the pad already held', () {
+    const floor = 512 * 1024;
+    const size = 1024 * 1024;
+    expect(padHaveBytes(floor: floor, ready: 0, size: size), floor);
+    expect(padHaveBytes(floor: floor, ready: 256 * 1024, size: size), floor + 256 * 1024);
+    expect(padGoalBytes(floor: floor, size: size), floor + size);
+    expect(padFillFraction(have: floor, goal: floor + size), closeTo(floor / (floor + size), 0.0001));
+    expect(padFillFraction(have: 0, goal: size), 0);
+    expect(padFillFraction(have: size, goal: size), 1);
+  });
+
+  test('a draft stays sendable only while the quoted cost fits the pad', () {
+    expect(draftFitsPad(cost: 90, left: 90, mediaLeft: 10, media: false), isTrue);
+    expect(draftFitsPad(cost: 91, left: 90, mediaLeft: 200, media: false), isFalse);
+    expect(draftFitsPad(cost: 90, left: 200, mediaLeft: 90, media: true), isTrue);
+    expect(draftFitsPad(cost: 91, left: 200, mediaLeft: 90, media: true), isFalse);
+  });
+
   test('the meeting ring puts a mark where the fill ends', () {
     const floor = 512 * 1024;
     const maxBytes = 8 * 1024 * 1024;

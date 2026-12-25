@@ -762,6 +762,29 @@ class Glide {
   }
 }
 
+/// Live pad fill: bytes already ready, then the agreed total, on three lines.
+class PadCount extends StatelessWidget {
+  const PadCount({super.key, required this.have, required this.goal});
+  final int have;
+  final int goal;
+
+  @override
+  Widget build(BuildContext context) {
+    const figures = TextStyle(fontSize: 22, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]);
+    return SizedBox(
+      height: 84,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(groupedCount(have), style: figures),
+          Text(uiCopy('out of'), style: const TextStyle(fontSize: 14, height: 1.2)),
+          Text(groupedCount(goal), style: figures),
+        ],
+      ),
+    );
+  }
+}
+
 /// Enough on the pad screen. It fills when the other phone has already pressed it.
 class EnoughMark extends StatelessWidget {
   const EnoughMark({super.key, required this.remote, required this.waiting, this.onPressed});

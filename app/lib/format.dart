@@ -330,6 +330,33 @@ int snapMeeting(int bytes, int maxBytes) {
   return snapped;
 }
 
+/// Bytes already on the pad while it is being filled, including the stock kept from before.
+int padHaveBytes({required int floor, required int ready, required int size}) {
+  final stock = floor < 0 ? 0 : floor;
+  final cap = size < 0 ? 0 : size;
+  final add = ready < 0 ? 0 : (ready > cap ? cap : ready);
+  return stock + add;
+}
+
+/// The agreed pad after this meeting, including the stock kept from before.
+int padGoalBytes({required int floor, required int size}) {
+  return (floor < 0 ? 0 : floor) + (size < 0 ? 0 : size);
+}
+
+/// How far the meeting ring has filled toward the agreed pad.
+double padFillFraction({required int have, required int goal}) {
+  if (goal <= 0) return 0;
+  if (have <= 0) return 0;
+  if (have >= goal) return 1;
+  return have / goal;
+}
+
+/// True when a quoted send still fits the pad this phone can spend.
+bool draftFitsPad({required int cost, required int left, required int mediaLeft, required bool media}) {
+  final pool = media ? mediaLeft : left;
+  return cost >= 0 && pool >= cost;
+}
+
 /// Where a pad amount sits on the meeting ring, including the pad already held.
 double dialFraction({required int floor, required int size, required int maxBytes}) {
   final ceiling = floor + maxBytes;

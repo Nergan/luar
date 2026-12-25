@@ -87,6 +87,7 @@ class _NearPageState extends State<NearPage> {
   bool shortened = false;
   int padEpoch = 0;
   int generated = 0;
+  int ready = 0;
   int headerLen = 0;
 
   @override
@@ -414,6 +415,8 @@ class _NearPageState extends State<NearPage> {
       if (start) {
         phase = _Phase.generating;
         meter = 0;
+        generated = 0;
+        ready = 0;
       }
     });
     if (step.out == NearOut.unlock) {
@@ -479,6 +482,7 @@ class _NearPageState extends State<NearPage> {
         span = (step['span'] as num?)?.toInt() ?? span;
         generated = (step['generated'] as num?)?.toInt() ?? generated;
         headerLen = (step['header'] as num?)?.toInt() ?? headerLen;
+        ready = generated;
         _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt(), handing: data.isNotEmpty);
         if (await _maybeCut()) {
           cut = true;
@@ -549,6 +553,11 @@ class _NearPageState extends State<NearPage> {
   }
 
   void _aimShared({int? filled, int? total, bool handing = false}) {
+    if (role == 0) {
+      ready = generated < 0 ? 0 : (generated > agree.size ? agree.size : generated);
+    } else if (filled != null) {
+      ready = filled < 0 ? 0 : (filled > agree.size ? agree.size : filled);
+    }
     if (role == 0 && !handing && localHash == null && (filled ?? 0) < (total ?? 0)) {
       final span = total ?? 0;
       _showMeter(span <= 0 ? 0 : ((filled ?? 0) / span).clamp(0.0, 1.0));
@@ -634,7 +643,8 @@ class _NearPageState extends State<NearPage> {
     }
     gotStream = (step['got'] as num?)?.toInt() ?? gotStream;
     span = (step['span'] as num?)?.toInt() ?? span;
-    _aimShared();
+    ready = (step['filled'] as num?)?.toInt() ?? ready;
+    _aimShared(filled: (step['filled'] as num?)?.toInt(), total: (step['total'] as num?)?.toInt());
     final now = DateTime.now();
     if (step['done'] == true || now.difference(_ackAt).inMilliseconds >= 40) {
       _ackAt = now;
@@ -674,6 +684,7 @@ class _NearPageState extends State<NearPage> {
     savedConv = '${savedReply['conv']}';
     savedName = '${savedReply['name'] ?? peerName}';
     saved = true;
+    ready = agree.size;
     _showMeter(1);
     _openIfReady();
   }
@@ -715,14 +726,15 @@ class _NearPageState extends State<NearPage> {
     return true;
   }
 
+  int _haveBytes() => padHaveBytes(floor: agree.floor, ready: ready, size: agree.size);
+
+  int _goalBytes() => padGoalBytes(floor: agree.floor, size: agree.size);
+
   double _fraction() {
     final ceiling = agree.floor + agree.maxBytes;
     if (ceiling <= 0) return 1;
     if (phase == _Phase.generating) {
-      final kept = agree.floor + (meter * agree.size);
-      final span = agree.floor + agree.size;
-      if (span <= 0) return 0;
-      return (kept / span).clamp(0.0, 1.0);
+      return padFillFraction(have: _haveBytes(), goal: _goalBytes());
     }
     return dialFraction(floor: agree.floor, size: agree.size, maxBytes: agree.maxBytes);
   }
@@ -770,6 +782,7 @@ class _NearPageState extends State<NearPage> {
     }
     agree = NearAgree(size: kept, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
     generated = (cut['generated'] as num?)?.toInt() ?? kept;
+    ready = generated;
     span = (cut['span'] as num?)?.toInt() ?? span;
     headerLen = (cut['header'] as num?)?.toInt() ?? headerLen;
     final frame = keptFrame(kept);
@@ -811,6 +824,7 @@ class _NearPageState extends State<NearPage> {
     }
     agree = NearAgree(size: bytes, maxBytes: agree.maxBytes, floor: agree.floor, mark: agree.mark);
     generated = (cut['generated'] as num?)?.toInt() ?? bytes;
+    ready = (cut['filled'] as num?)?.toInt() ?? 0;
     span = (cut['span'] as num?)?.toInt() ?? span;
     headerLen = (cut['header'] as num?)?.toInt() ?? headerLen;
     gotStream = 0;
@@ -854,9 +868,13 @@ class _NearPageState extends State<NearPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (agree.floor > 0) Text(uiCopy('Already ${bytesLabel(agree.floor)}'), style: const TextStyle(fontSize: 14)),
-              Text(bytesLabel(agree.floor + agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
-              if (agree.floor > 0) Text(uiCopy('Adding ${bytesLabel(agree.size)}'), style: const TextStyle(fontSize: 14)),
+              if (generating)
+                PadCount(have: _haveBytes(), goal: _goalBytes())
+              else ...[
+                if (agree.floor > 0) Text(uiCopy('Already ${bytesLabel(agree.floor)}'), style: const TextStyle(fontSize: 14)),
+                Text(bytesLabel(agree.floor + agree.size), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+                if (agree.floor > 0) Text(uiCopy('Adding ${bytesLabel(agree.size)}'), style: const TextStyle(fontSize: 14)),
+              ],
               const SizedBox(height: 28),
               Swap(
                 child: generating
