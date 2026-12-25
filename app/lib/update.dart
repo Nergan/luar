@@ -64,10 +64,9 @@ Future<void> downloadAndInstall(ReleaseUpdate update, void Function(double) onPr
   } finally {
     client.close();
   }
+  // The installer reads this file after the intent returns. Deleting it here
+  // makes Android report that the package file is missing.
   await _install.invokeMethod<void>('install', {'path': file.path});
-  try {
-    if (await file.exists()) await file.delete();
-  } catch (_) {}
 }
 
 Future<bool> anotherLuarWindow() async {
