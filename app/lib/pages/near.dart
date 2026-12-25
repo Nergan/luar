@@ -496,7 +496,8 @@ class _NearPageState extends State<NearPage> {
           break;
         }
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint('luar pad transfer stopped: $error');
       if (mounted && phase == _Phase.generating) {
         _stop('The Bluetooth pad transfer stopped.');
       }

@@ -230,7 +230,7 @@ class NearLink {
     if (frame != null && _leading) await send(frame);
   }
 
-  /// Pad bytes that fit in one write after the five-byte frame header.
+  /// Pad bytes that fit in one write after the six-byte frame header.
   int get pieceRoom => padPieceRoom(_mtu);
 
   Future<void> send(Uint8List bytes) => _enqueue(bytes, fast: false);

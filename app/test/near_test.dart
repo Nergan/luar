@@ -106,9 +106,12 @@ void main() {
     expect(fresh.epoch, 2);
     expect(decodeNear(enoughFrame()), isA<EnoughMsg>());
     expect((decodeNear(keptFrame(262144))! as KeptMsg).bytes, 262144);
-    expect(padPieceRoom(23), 15);
-    expect(padPieceRoom(247), 239);
-    expect(padPieceRoom(517), 507);
+    expect(padPieceRoom(23), 14);
+    expect(padPieceRoom(247), 238);
+    expect(padPieceRoom(517), 506);
+    final full = padFrame(0, Uint8List(padPieceRoom(517)), epoch: 1);
+    expect(full.length, lessThanOrEqualTo(512));
+    expect(full.length, 512);
     final accept = decodeNear(acceptFrame('Bea', 1048576))! as AcceptMsg;
     expect(accept.nick, 'Bea');
     expect(accept.ceiling, 1048576);
