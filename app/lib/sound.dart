@@ -55,6 +55,16 @@ Future<Uint8List?> lastFrame(String path) async {
   }
 }
 
+/// Rewrites a large audio file as AAC so it fits one send. Returns the output path.
+Future<String?> fitAudio(String path, String dest, int maxBytes) async {
+  if (!Platform.isAndroid) return null;
+  try {
+    return await _media.invokeMethod<String>('fitAudio', {'path': path, 'dest': dest, 'maxBytes': maxBytes});
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<String?> saveDownload(String path, String name, String mime) async {
   if (!Platform.isAndroid) return null;
   try {

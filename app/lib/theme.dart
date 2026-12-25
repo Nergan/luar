@@ -84,6 +84,11 @@ ThemeData luarTheme() {
       trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? lime : ink),
       trackOutlineColor: const WidgetStatePropertyAll(lime),
     ),
+    snackBarTheme: const SnackBarThemeData(
+      backgroundColor: ink,
+      contentTextStyle: TextStyle(color: lime),
+      behavior: SnackBarBehavior.floating,
+    ),
     dialogTheme: const DialogThemeData(
       backgroundColor: ink,
       surfaceTintColor: ink,

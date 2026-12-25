@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'format.dart';
 import 'pages/home.dart';
+import 'scratch.dart';
 import 'service.dart';
 import 'session.dart';
 import 'theme.dart';
@@ -59,6 +60,7 @@ class _LuarAppState extends State<LuarApp> with WidgetsBindingObserver {
     _opening = true;
     try {
       await _stopMailbox();
+      await sweepScratch();
       await session.boot();
       if (!session.ready) return;
       await Permission.notification.request();

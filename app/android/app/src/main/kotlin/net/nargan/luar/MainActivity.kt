@@ -144,6 +144,19 @@ class MainActivity : FlutterActivity() {
                             }
                         }.start()
                     }
+                    "fitAudio" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        val dest = call.argument<String>("dest").orEmpty()
+                        val maxBytes = call.argument<Int>("maxBytes") ?: 0
+                        Thread {
+                            try {
+                                val fitted = fitAudio(path, dest, maxBytes)
+                                runOnUiThread { result.success(fitted) }
+                            } catch (error: Exception) {
+                                runOnUiThread { result.error("fitAudio", "That audio file could not be fitted.", error.message) }
+                            }
+                        }.start()
+                    }
                     "save" -> {
                         val path = call.argument<String>("path").orEmpty()
                         val name = call.argument<String>("name").orEmpty()
@@ -424,6 +437,180 @@ class MainActivity : FlutterActivity() {
             out.toByteArray()
         } finally {
             reader.release()
+        }
+    }
+
+    private fun fitAudio(path: String, dest: String, maxBytes: Int): String? {
+        val source = File(path)
+        if (!source.isFile || maxBytes <= 0) return null
+        if (source.length() <= maxBytes) {
+            source.copyTo(File(dest), overwrite = true)
+            return dest
+        }
+        val durationMs = audioDuration(path).coerceAtLeast(1)
+        var bitRate = (((maxBytes - 4096).coerceAtLeast(8_000) * 8L) / (durationMs / 1000.0)).toInt()
+        bitRate = bitRate.coerceIn(24_000, 128_000)
+        repeat(4) {
+            val out = File(dest)
+            if (out.exists()) out.delete()
+            if (transcodeAac(path, dest, bitRate) && out.isFile && out.length() in 1..maxBytes.toLong()) {
+                return dest
+            }
+            bitRate = (bitRate * 3 / 4).coerceAtLeast(24_000)
+        }
+        return null
+    }
+
+    private fun transcodeAac(path: String, dest: String, bitRate: Int): Boolean {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(path)
+            var track = -1
+            var inputFormat: MediaFormat? = null
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    track = index
+                    inputFormat = format
+                    break
+                }
+            }
+            val sourceFormat = inputFormat ?: return false
+            if (track < 0) return false
+            extractor.selectTrack(track)
+            val mime = sourceFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            var sampleRate = if (sourceFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sourceFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var channels = if (sourceFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) sourceFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2) else 1
+            decoder = MediaCodec.createDecoderByType(mime)
+            val encoderFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels)
+            encoderFormat.setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            encoderFormat.setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+            encoderFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            muxer = MediaMuxer(dest, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var muxTrack = -1
+            var muxStarted = false
+            decoder.configure(sourceFormat, null, null, 0)
+            encoder.configure(encoderFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            decoder.start()
+            encoder.start()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var decoderDone = false
+            var encoderDone = false
+            var encoderPts = 0L
+            val deadline = System.currentTimeMillis() + 120_000
+
+            fun drainEncoder(timeoutUs: Long): Boolean {
+                while (true) {
+                    if (System.currentTimeMillis() > deadline) return false
+                    val encOut = encoder!!.dequeueOutputBuffer(info, timeoutUs)
+                    when {
+                        encOut == MediaCodec.INFO_TRY_AGAIN_LATER -> return true
+                        encOut == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (muxStarted) return false
+                            muxTrack = muxer!!.addTrack(encoder!!.outputFormat)
+                            muxer!!.start()
+                            muxStarted = true
+                        }
+                        encOut < 0 -> return true
+                        encOut >= 0 -> {
+                            val encoded = encoder!!.getOutputBuffer(encOut)
+                            if (encoded != null && info.size > 0 && muxStarted && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                encoded.position(info.offset)
+                                encoded.limit(info.offset + info.size)
+                                muxer!!.writeSampleData(muxTrack, encoded, info)
+                            }
+                            encoder!!.releaseOutputBuffer(encOut, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                encoderDone = true
+                                return true
+                            }
+                        }
+                    }
+                    if (timeoutUs == 0L && encOut == MediaCodec.INFO_TRY_AGAIN_LATER) return true
+                }
+            }
+
+            fun queueEncoder(pcm: ByteBuffer?, offset: Int, size: Int, eos: Boolean): Boolean {
+                var sent = 0
+                while (sent < size || (eos && sent == 0 && size == 0)) {
+                    if (System.currentTimeMillis() > deadline) return false
+                    val encIn = encoder!!.dequeueInputBuffer(0)
+                    if (encIn < 0) {
+                        if (!drainEncoder(10_000)) return false
+                        continue
+                    }
+                    val encBuf = encoder!!.getInputBuffer(encIn) ?: return false
+                    encBuf.clear()
+                    val chunk = if (pcm == null || size == 0) 0 else minOf(size - sent, encBuf.capacity())
+                    if (chunk > 0 && pcm != null) {
+                        pcm.position(offset + sent)
+                        pcm.limit(offset + sent + chunk)
+                        encBuf.put(pcm)
+                    }
+                    val flags = if (eos && sent + chunk >= size) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                    encoder!!.queueInputBuffer(encIn, 0, chunk, encoderPts, flags)
+                    if (chunk > 0) {
+                        encoderPts += 1_000_000L * (chunk / (2 * channels)) / sampleRate
+                    }
+                    sent += chunk
+                    if (eos && size == 0) break
+                }
+                return true
+            }
+
+            while (!encoderDone) {
+                if (System.currentTimeMillis() > deadline) return false
+                if (!inputDone) {
+                    val inIndex = decoder!!.dequeueInputBuffer(0)
+                    if (inIndex >= 0) {
+                        val buffer = decoder!!.getInputBuffer(inIndex) ?: return false
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) {
+                            decoder!!.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder!!.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                if (!decoderDone) {
+                    val outIndex = decoder!!.dequeueOutputBuffer(info, 10_000)
+                    if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val decoded = decoder!!.outputFormat
+                        if (decoded.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = decoded.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        if (decoded.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = decoded.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                    } else if (outIndex >= 0) {
+                        val pcm = decoder!!.getOutputBuffer(outIndex)
+                        val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        if (info.size > 0) {
+                            if (!queueEncoder(pcm, info.offset, info.size, end)) return false
+                        } else if (end) {
+                            if (!queueEncoder(null, 0, 0, true)) return false
+                        }
+                        decoder!!.releaseOutputBuffer(outIndex, false)
+                        if (end) decoderDone = true
+                    }
+                }
+                if (!drainEncoder(if (decoderDone) 10_000 else 0)) return false
+            }
+            if (muxStarted) muxer!!.stop()
+            return File(dest).length() > 0
+        } catch (_: Exception) {
+            return false
+        } finally {
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+            extractor.release()
         }
     }
 

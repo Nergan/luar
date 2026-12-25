@@ -97,6 +97,7 @@ impl Core {
             .map_err(|err| err.to_string())?;
         lock.try_lock_exclusive().map_err(|_| "Luar is already running. Close the other window and try again.".to_string())?;
         drop_leftover_chats(root)?;
+        sweep_unused_pads(root)?;
         let server = include_str!("server.txt").trim().to_string();
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -756,6 +757,45 @@ fn drop_leftover_chats(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes chat folders the app can no longer open, and leftover write files.
+/// A folder whose state still opens is kept, even when the pad is missing.
+fn sweep_unused_pads(root: &Path) -> Result<(), String> {
+    let chats = root.join("chats");
+    if !chats.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&chats).map_err(|err| err.to_string())? {
+        let path = entry.map_err(|err| err.to_string())?.path();
+        let name = path.file_name().and_then(|item| item.to_str()).unwrap_or("");
+        if !path.is_dir() || check_conv(name).is_err() {
+            if path.is_dir() {
+                fs::remove_dir_all(&path).map_err(|err| err.to_string())?;
+            } else {
+                fs::remove_file(&path).map_err(|err| err.to_string())?;
+            }
+            continue;
+        }
+        let _ = fs::remove_file(path.join("pad.tmp"));
+        let _ = fs::remove_file(path.join("state.tmp"));
+        let media = path.join("media");
+        if media.is_dir() {
+            if let Ok(files) = fs::read_dir(&media) {
+                for file in files.flatten() {
+                    if file.file_name().to_string_lossy().ends_with(".tmp") {
+                        let _ = fs::remove_file(file.path());
+                    }
+                }
+            }
+        }
+        let state = path.join("state.bin");
+        if !state.is_file() {
+            fs::remove_dir_all(&path).map_err(|err| err.to_string())?;
+            continue;
+        }
+    }
+    Ok(())
+}
+
 fn delete_chat(inner: &mut Inner, conv: &str) -> Result<(), String> {
     check_conv(conv)?;
     if inner.hold.as_deref() == Some(conv) {
@@ -936,8 +976,17 @@ fn store_produced(inner: &mut Inner, produced: Produced, role: u8, peer: &str, o
                 return Err(format!("You already have a chat with {existing}. Open it and add luarzinho there."));
             }
             let dir = inner.root.join("chats").join(&conv);
-            Chat::create(&dir, &inner.key, role, &pair)?;
-            let mut chat = Chat::open(&dir, &inner.key)?;
+            if let Err(err) = Chat::create(&dir, &inner.key, role, &pair) {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(err);
+            }
+            let mut chat = match Chat::open(&dir, &inner.key) {
+                Ok(chat) => chat,
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(err);
+                }
+            };
             stamp_names(&mut chat, peer, ours)?;
             Ok(json!({"ok": true, "conv": conv, "name": chat_title(peer)}))
         }
@@ -1224,8 +1273,9 @@ mod tests {
         assert_eq!(rejected.get("ok").and_then(|value| value.as_bool()), Some(false), "{rejected}");
         drop(core);
         fs::create_dir_all(&planted).unwrap();
+        fs::write(planted.join("pad.bin"), [7u8; 64]).unwrap();
         let again = Core::open(&dir, &key).unwrap();
-        assert!(planted.is_dir());
+        assert!(!planted.exists());
         drop(again);
         let _ = fs::remove_dir_all(&dir);
     }

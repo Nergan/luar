@@ -65,6 +65,9 @@ Future<void> downloadAndInstall(ReleaseUpdate update, void Function(double) onPr
     client.close();
   }
   await _install.invokeMethod<void>('install', {'path': file.path});
+  try {
+    if (await file.exists()) await file.delete();
+  } catch (_) {}
 }
 
 Future<bool> anotherLuarWindow() async {

@@ -98,6 +98,7 @@ class _ChatPageState extends State<ChatPage> {
     title = widget.name;
     _around = widget.jump;
     _text.addListener(_onCompose);
+    widget.session.addListener(_sessionReady);
     unawaited(widget.session.command({'op': 'hold', 'conv': widget.conv}));
     unawaited(_loadMine());
     _refresh();
@@ -139,6 +140,8 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     _poll?.cancel();
     _recordTick?.cancel();
+    widget.session.removeListener(_sessionReady);
+    _text.removeListener(_onCompose);
     _text.dispose();
     _compose.dispose();
     _list.dispose();
@@ -192,6 +195,18 @@ class _ChatPageState extends State<ChatPage> {
     unawaited(_quote(generation, body, List<_Shot>.of(attachments)));
   }
 
+  bool _stillOpening(Map<String, dynamic> reply) {
+    final message = '${reply['error'] ?? ''}'.toLowerCase();
+    return message.contains('still opening');
+  }
+
+  void _sessionReady() {
+    if (!mounted || widget.session.bridge == null) return;
+    if (_text.text.trim().isEmpty && attachments.isEmpty) return;
+    if (quoteOk && padFits) return;
+    _onCompose();
+  }
+
   Future<void> _quote(int generation, String body, List<_Shot> shots) async {
     final kind = shots.isEmpty ? 'text' : 'bundle';
     final len = shots.isEmpty
@@ -200,8 +215,15 @@ class _ChatPageState extends State<ChatPage> {
             utf8.encode(body).length,
             shots.map((shot) => BundlePartLen(kind: shot.kind, nameLen: utf8.encode(shot.name).length, bytes: shot.bytes.length)).toList(),
           );
-    final reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': kind, 'len': len});
+    Map<String, dynamic> reply = {'ok': false, 'error': 'luar is still opening.'};
+    for (var attempt = 0; attempt < 40; attempt++) {
+      reply = await widget.session.command({'op': 'preview', 'conv': widget.conv, 'kind': kind, 'len': len});
+      if (!mounted || generation != _previewGen) return;
+      if (!_stillOpening(reply)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
     if (!mounted || generation != _previewGen) return;
+    if (_stillOpening(reply)) return;
     if (reply['ok'] != true) {
       setState(() {
         error = uiCopy('${reply['error'] ?? ''}');
@@ -634,16 +656,31 @@ class _ChatPageState extends State<ChatPage> {
     final ready = <_Shot>[];
     for (final file in picked) {
       if (attachments.length + ready.length >= bundleMaxParts) break;
-      final bytes = file.bytes;
+      var bytes = file.bytes;
       if (bytes.isEmpty) continue;
+      final mime = file.mime.toLowerCase();
+      final audio = audioOnly || looksLikeAudio(file.name) || mime.startsWith('audio/');
+      var secs = 0;
+      var label = file.name.trim().isEmpty ? (audio ? 'audio' : 'file') : file.name.trim();
+      if (audio && bytes.length > _roomLeft()) {
+        if (mounted) setState(() => compressing = true);
+        Uint8List? fitted;
+        try {
+          fitted = await _fitAudio(bytes, label);
+        } finally {
+          if (mounted) setState(() => compressing = false);
+        }
+        if (fitted == null) {
+          if (mounted) setState(() => error = uiCopy('That audio file is still too large for one send after compression.'));
+          continue;
+        }
+        bytes = fitted;
+        label = label.contains('.') ? '${label.substring(0, label.lastIndexOf('.'))}.m4a' : '$label.m4a';
+      }
       if (bytes.length > _roomLeft()) {
         if (mounted) setState(() => error = uiCopy('That file is too large for one send.'));
         continue;
       }
-      final mime = file.mime.toLowerCase();
-      final audio = audioOnly || looksLikeAudio(file.name) || mime.startsWith('audio/');
-      var secs = 0;
-      final label = file.name.trim().isEmpty ? (audio ? 'audio' : 'file') : file.name.trim();
       if (audio) {
         final dir = await getTemporaryDirectory();
         final safe = label.replaceAll(RegExp(r'[\\/]'), '_');
@@ -658,6 +695,22 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     _addShots(ready);
+  }
+
+  Future<Uint8List?> _fitAudio(Uint8List bytes, String name) async {
+    final room = _roomLeft();
+    if (room <= 0) return null;
+    final dir = await getTemporaryDirectory();
+    final safe = name.replaceAll(RegExp(r'[\\/]'), '_');
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final source = File('${dir.path}/audio-in-$stamp-$safe');
+    final dest = '${dir.path}/audio-fit-$stamp.m4a';
+    await source.writeAsBytes(bytes, flush: true);
+    final fitted = await fitAudio(source.path, dest, room);
+    if (fitted == null) return null;
+    final out = await File(fitted).readAsBytes();
+    if (out.isEmpty || out.length > room) return null;
+    return out;
   }
 
   Future<Uint8List?> _compress(Uint8List original) async {
@@ -1306,11 +1359,18 @@ class _ChatPageState extends State<ChatPage> {
     final note = saved == 0
         ? uiCopy('Nothing was saved.')
         : failed == 0 && saved == 1
-            ? 'saved to ${place ?? 'Downloads'}.'
+            ? uiCopy('Saved to ${place ?? 'Downloads'}.')
             : failed == 0
                 ? uiCopy('Saved $saved files to Downloads.')
                 : uiCopy('Saved $saved, and $failed could not be saved.');
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(note), backgroundColor: ink));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(note, style: const TextStyle(color: lime)),
+        backgroundColor: ink,
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 88),
+      ),
+    );
   }
 
   Future<void> _forwardSelected() async {
@@ -1893,8 +1953,7 @@ class _Bubble extends StatelessWidget {
         child: Stack(
           children: [
             Positioned(
-              left: mine ? null : 0,
-              right: mine ? 0 : null,
+              right: 0,
               top: 0,
               bottom: 0,
               width: 4,
