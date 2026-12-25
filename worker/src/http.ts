@@ -249,20 +249,30 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
   const after = Number(body.after ?? 0);
   const waitMs = Math.min(7000, Math.max(0, Number(body.wait_ms ?? 0) || 0));
   // Acks go out on this poll, so a waiting sender sees the receipt without
-  // sitting through another idle wait. An empty inbox waits for the next note.
+  // sitting through another idle wait. An empty inbox waits for the next note
+  // or for the other phone to mark the chat seen.
   const hold = waitMs > 0 && ackList.length === 0;
-  let rows = await store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0);
+  const cursor = Number.isFinite(after) && after > 0 ? after : 0;
+  let rows = await store.listFresh(inbox, cursor);
   let receipts = await store.receiptsFresh(id);
+  let saw = mine.saw;
+  const readMine = async () => {
+    const latest = await store.loadBoxes([id]);
+    return latest.find((box) => box.id === id)?.saw ?? saw;
+  };
   if (hold && rows.length === 0 && receipts.length === 0) {
     const until = Date.now() + waitMs;
     while (Date.now() < until) {
-      await sleep(300);
-      [rows, receipts] = await Promise.all([
-        store.listFresh(inbox, Number.isFinite(after) && after > 0 ? after : 0),
+      await sleep(100);
+      [rows, receipts, saw] = await Promise.all([
+        store.listFresh(inbox, cursor),
         store.receiptsFresh(id),
+        readMine(),
       ]);
-      if (rows.length > 0 || receipts.length > 0) break;
+      if (rows.length > 0 || receipts.length > 0 || saw > mine.saw) break;
     }
+  } else {
+    saw = await readMine();
   }
   const latest = await store.loadBoxes([inbox]);
   const seenAt = latest.find((box) => box.id === inbox)?.seenAt ?? theirs.seenAt;
@@ -277,7 +287,7 @@ async function poll(request: Request, store: Store, id: string): Promise<Respons
       wire: Buffer.from(row.wire).toString("base64"),
     })),
     receipts,
-    saw: mine.saw,
+    saw,
     saw_posted: postSaw,
     gone: theirs.gone,
     fresh: seenAt > 0 && age >= 0 && age <= RELAY_TTL_MS,

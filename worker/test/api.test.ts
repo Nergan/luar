@@ -352,6 +352,44 @@ test("one poll puts, reads, and acks across the two mailboxes", async () => {
   assert.equal(denied.status, 401);
 });
 
+test("a waiting poll returns when the other phone marks the chat seen", async () => {
+  const store = new MemoryStore();
+  const out = new Uint8Array(16);
+  out[0] = 7;
+  const inn = new Uint8Array(16);
+  inn[0] = 8;
+  const outRead = new Uint8Array(32).fill(7);
+  const outWrite = new Uint8Array(32).fill(8);
+  const inRead = new Uint8Array(32).fill(9);
+  const inWrite = new Uint8Array(32).fill(10);
+  for (const [id, read, write] of [
+    [out, outRead, outWrite],
+    [inn, inRead, inWrite],
+  ] as const) {
+    const created = await call(store, "POST", "/v1/mailboxes", {
+      mailbox_id: toHex(id),
+      read_hash: toHex(blake3(read)),
+      write_hash: toHex(blake3(write)),
+      nonce: solve(id, 8).toString(),
+    });
+    assert.equal(created.status, 201);
+  }
+  const started = Date.now();
+  const pending = call(
+    store,
+    "POST",
+    `/v1/mailboxes/${toHex(out)}/poll`,
+    { inbox: toHex(inn), read_token: toHex(inRead), puts: [], after: 0, acks: [], wait_ms: 2000 },
+    outWrite,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await store.raiseSaw(toHex(out), 90);
+  const seen = await pending;
+  assert.equal(seen.status, 200);
+  assert.equal(seen.body.saw, 90);
+  assert.equal(Date.now() - started < 1500, true);
+});
+
 test("a nonce that is not a number is a bad request, not a dead mailbox", async () => {
   const id = new Uint8Array(16);
   const response = await call(new MemoryStore(), "POST", "/v1/mailboxes", {

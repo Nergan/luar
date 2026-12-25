@@ -8,5 +8,9 @@
   "placement": { "mode": "smart" },
   "preview_urls": false,
   "observability": { "enabled": true },
-  "vars": { "POW_BITS": "16" }
+  "vars": { "POW_BITS": "16" },
+  "durable_objects": {
+    "bindings": [{ "name": "MAILBOX", "class_name": "MailboxRoom" }]
+  },
+  "migrations": [{ "tag": "v1-mailbox", "new_sqlite_classes": ["MailboxRoom"] }]
 }

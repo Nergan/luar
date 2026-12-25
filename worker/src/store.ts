@@ -396,15 +396,16 @@ export class MongoStore implements Store {
   }
 
   private async db() {
-    // Open once for this request, including the long-poll checks. The caller
-    // closes the socket when the response is ready.
+    // The Durable Object keeps this client between requests. A few sockets
+    // let two waiting polls and a new note share the same connection.
     if (!this.client) {
       const user = this.env.MONGO_USER ?? "";
       const pass = this.env.MONGO_PASS ?? "";
       const host = this.env.MONGO_HOST ?? "";
       this.client = new MongoClient(mongoUri(user, pass, host), {
-        maxPoolSize: 1,
+        maxPoolSize: 5,
         minPoolSize: 1,
+        maxIdleTimeMS: 60_000,
         serverSelectionTimeoutMS: 8_000,
         connectTimeoutMS: 8_000,
         socketTimeoutMS: 20_000,

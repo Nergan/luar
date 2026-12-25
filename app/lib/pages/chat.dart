@@ -263,10 +263,18 @@ class _ChatPageState extends State<ChatPage> {
       if (quiet && !again) return running;
       return running.then((_) => _refresh(quiet: quiet));
     }
-    final task = _refreshNow(quiet: quiet);
+    var keep = false;
+    final task = _refreshNow(quiet: quiet).then((againNow) {
+      keep = againNow;
+    });
     _refreshTask = task;
     return task.whenComplete(() {
       if (identical(_refreshTask, task)) _refreshTask = null;
+      // The next wait starts at once. A one-second pause between polls is
+      // long enough for a note to sit on the mailbox unseen.
+      if (keep && mounted && !widget.session.meeting) {
+        unawaited(_refresh(quiet: true));
+      }
     });
   }
 
@@ -278,13 +286,14 @@ class _ChatPageState extends State<ChatPage> {
     unawaited(_refresh(quiet: true, again: true));
   }
 
-  Future<void> _refreshNow({required bool quiet}) async {
+  Future<bool> _refreshNow({required bool quiet}) async {
     await _showLocal(quiet: quiet);
-    if (!mounted) return;
-    await widget.session.command({'op': 'sync', 'conv': widget.conv, 'wait_ms': 6000});
+    if (!mounted) return false;
+    final reply = await widget.session.command({'op': 'sync', 'conv': widget.conv, 'wait_ms': 6000});
     await _showLocal(quiet: quiet);
-    if (!mounted) return;
+    if (!mounted) return false;
     await widget.session.command({'op': 'read', 'conv': widget.conv});
+    return reply['ok'] == true;
   }
 
   bool _sameMessages(List<Map<String, dynamic>> next) {
