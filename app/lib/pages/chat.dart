@@ -27,6 +27,13 @@ import 'browse.dart';
 import 'forward.dart';
 import 'near.dart';
 
+/// A pull or a local change waits for the mailbox check already running, then
+/// stops. The next wait starts as soon as this one returns, so following that
+/// next wait would leave the refresh mark on screen.
+Future<void> joinOpenMailboxCheck(Future<void> running, Future<void> Function() showLocal) {
+  return running.then((_) => showLocal());
+}
+
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.session, required this.conv, required this.name, this.jump});
   final Session session;
@@ -261,7 +268,12 @@ class _ChatPageState extends State<ChatPage> {
     final running = _refreshTask;
     if (running != null) {
       if (quiet && !again) return running;
-      return running.then((_) => _refresh(quiet: quiet));
+      return joinOpenMailboxCheck(running, () async {
+        if (again && mounted && !widget.session.meeting) {
+          unawaited(_refresh(quiet: true));
+        }
+        await _showLocal(quiet: quiet);
+      });
     }
     var keep = false;
     final task = _refreshNow(quiet: quiet).then((againNow) {
@@ -278,6 +290,12 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _pull() async {
+    await _showLocal();
+    if (!mounted || widget.session.meeting) return;
+    unawaited(_refresh(quiet: true, again: true));
+  }
+
   Future<void> _pushOut() async {
     await widget.session.command({'op': 'flush', 'conv': widget.conv});
     if (!mounted) return;
@@ -289,7 +307,7 @@ class _ChatPageState extends State<ChatPage> {
   Future<bool> _refreshNow({required bool quiet}) async {
     await _showLocal(quiet: quiet);
     if (!mounted) return false;
-    final reply = await widget.session.command({'op': 'sync', 'conv': widget.conv, 'wait_ms': 6000});
+    final reply = await widget.session.command({'op': 'sync', 'conv': widget.conv, 'wait_ms': quiet ? 6000 : 0});
     await _showLocal(quiet: quiet);
     if (!mounted) return false;
     await widget.session.command({'op': 'read', 'conv': widget.conv});
@@ -400,7 +418,8 @@ class _ChatPageState extends State<ChatPage> {
       setState(() => error = uiCopy('${reply['error'] ?? 'That note could not be cancelled.'}'));
       return;
     }
-    await _refresh();
+    await _showLocal();
+    if (mounted) unawaited(_refresh(quiet: true, again: true));
   }
 
   bool _hiddenService(Map<String, dynamic> item) {
@@ -1124,7 +1143,8 @@ class _ChatPageState extends State<ChatPage> {
       gifting = false;
       error = reply['ok'] == true ? uiCopy('One spare block was handed over.') : uiCopy('${reply['error']}');
     });
-    await _refresh();
+    await _showLocal();
+    if (mounted) unawaited(_refresh(quiet: true, again: true));
   }
 
   Future<void> _dropSelected() async {
@@ -1158,8 +1178,11 @@ class _ChatPageState extends State<ChatPage> {
       });
       return;
     }
-    await _refresh();
-    if (mounted) setState(leaving.clear);
+    await _showLocal();
+    if (mounted) {
+      setState(leaving.clear);
+      unawaited(_refresh(quiet: true, again: true));
+    }
   }
 
   void _toggle(String id) {
@@ -1334,7 +1357,8 @@ class _ChatPageState extends State<ChatPage> {
       MaterialPageRoute(builder: (_) => NearPage(session: widget.session, conv: widget.conv, peer: peer, floor: cap)),
     );
     balance = {};
-    await _refresh();
+    await _showLocal();
+    if (mounted) unawaited(_refresh(quiet: true, again: true));
   }
 
   List<Map<String, dynamic>> get _picked => messages.where((item) => selected.contains('${item['id']}')).toList();
@@ -1567,7 +1591,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: RefreshIndicator(
                   color: lime,
                   backgroundColor: ink,
-                  onRefresh: () => _refresh(),
+                  onRefresh: _pull,
                   notificationPredicate: (notification) {
                     if (notification.depth != 0) return false;
                     final metrics = notification.metrics;
@@ -1750,6 +1774,7 @@ class _ChatPageState extends State<ChatPage> {
                                     style: const TextStyle(height: 1.25, fontSize: 16),
                                     decoration: InputDecoration(
                                       hintText: uiCopy('Note'),
+                                      hintStyle: TextStyle(color: lime.withValues(alpha: 0.35), height: 1.25, fontSize: 16),
                                       isDense: true,
                                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                       border: const OutlineInputBorder(borderRadius: luarRadius, borderSide: BorderSide(color: lime, width: 2)),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luar/album.dart';
 import 'package:luar/format.dart';
 import 'package:luar/online_dot.dart';
+import 'package:luar/pages/chat.dart';
 import 'package:luar/pages/how.dart';
 import 'package:luar/theme.dart';
 import 'package:luar/widgets.dart';
@@ -495,6 +497,22 @@ void main() {
     ));
     expect(find.text('row'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('a pull stops after the mailbox check already running', () async {
+    final open = Completer<void>();
+    final next = Completer<void>();
+    final running = open.future.whenComplete(() {
+      unawaited(next.future);
+    });
+    var shown = false;
+    final pull = joinOpenMailboxCheck(running, () async {
+      shown = true;
+    });
+    open.complete();
+    await pull.timeout(const Duration(milliseconds: 300));
+    expect(shown, isTrue);
+    expect(next.isCompleted, isFalse);
   });
 }
 
